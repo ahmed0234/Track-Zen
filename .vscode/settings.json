@@ -1,0 +1,28 @@
+{
+  "files.exclude": {
+    "**/.git": true,
+    "**/.svn": true,
+    "**/.hg": true,
+    "**/.jj": true,
+    "**/.DS_Store": true,
+    "**/Thumbs.db": true,
+    "node_modules": true,
+    "bun.lock": true,
+    "eslint.config.mjs": true,
+    "next-env.d.ts": true,
+    "README.md": true,
+    ".gitignore": true,
+    ".next": true,
+    ".vscode": true
+  },
+  "hide-files.files": [
+    "node_modules",
+    "bun.lock",
+    "eslint.config.mjs",
+    "next-env.d.ts",
+    "README.md",
+    ".gitignore",
+    ".next",
+    ".vscode"
+  ]
+}
