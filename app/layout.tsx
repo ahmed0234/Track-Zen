@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { ClerkProvider } from "@clerk/nextjs";
-import { SiteHeader } from "@/components/site-header";
 import { ThemeProvider } from "@/components/theme-provider";
 import { authRoutes } from "@/lib/auth-routes";
 import { fontVariables } from "@/lib/fonts";
@@ -61,7 +60,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       suppressHydrationWarning
       className={`${fontVariables} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">
+      <body className="relative flex min-h-full flex-col">
+        {/* App-wide soft gradient glows, behind everything. */}
+        <div
+          aria-hidden
+          className="pointer-events-none fixed inset-0 -z-10 bg-aurora"
+        />
         {/* Inside <body>, without the `dynamic` prop, so the layout stays
             in the prerendered static shell (Cache Components). */}
         <ClerkProvider
@@ -99,7 +103,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             enableSystem
             disableTransitionOnChange
           >
-            <SiteHeader />
+            {/* Headers live in the route-group layouts: (marketing) and
+                (auth) share SiteHeader, the dashboard has its own shell. */}
             {children}
           </ThemeProvider>
         </ClerkProvider>

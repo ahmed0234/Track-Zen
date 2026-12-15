@@ -1,0 +1,193 @@
+"use server";
+
+import { and, count, eq } from "drizzle-orm";
+import { updateTag } from "next/cache";
+import { redirect } from "next/navigation";
+
+import { sites } from "@/db/schema";
+import { cacheTags } from "@/lib/cache-tags";
+import { isUuid, requireUserId } from "@/lib/dal/sites";
+import { getDb } from "@/lib/db";
+import { normalizeDomain } from "@/lib/domain";
+import { generateTrackingId } from "@/lib/tracking-id";
+
+// Site mutations. Each action authenticates itself (Server Actions are public
+// HTTP endpoints) and scopes every write to the caller's own sites with
+// `owner_id = userId` in the same statement.
+
+const MAX_SITES_PER_USER = 50;
+
+export type SiteFormValues = { name: string; domain: string };
+
+export type SiteFormState = {
+  status: "idle" | "error" | "success";
+  message?: string;
+  errors?: Partial<Record<keyof SiteFormValues, string>>;
+  values: SiteFormValues;
+};
+
+function readSiteForm(formData: FormData) {
+  const values = {
+    name: String(formData.get("name") ?? "").trim(),
+    domain: String(formData.get("domain") ?? "").trim(),
+  };
+  const errors: SiteFormState["errors"] = {};
+  if (!values.name) errors.name = "Enter a name for this website.";
+  else if (values.name.length > 100) errors.name = "Use 100 characters or fewer.";
+
+  const domain = normalizeDomain(values.domain);
+  if (!values.domain) errors.domain = "Enter your website's domain.";
+  else if (!domain) errors.domain = "Enter a valid domain, like example.com.";
+
+  return { values, domain, errors };
+}
+
+const invalid = (
+  values: SiteFormValues,
+  errors: SiteFormState["errors"],
+  message?: string,
+): SiteFormState => ({ status: "error", values, errors, message });
+
+function isValidTimezone(timezone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: timezone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The constraint a unique violation hit, if the error is one. Drizzle wraps
+// the driver's error in `cause`.
+function violatedConstraint(error: unknown): string | undefined {
+  const pgError = (error as { cause?: unknown }).cause ?? error;
+  const { code, constraint } = pgError as { code?: string; constraint?: string };
+  return code === "23505" ? constraint : undefined;
+}
+
+const DUPLICATE_DOMAIN = "You've already added this website.";
+
+export async function createSite(
+  _previous: SiteFormState,
+  formData: FormData,
+): Promise<SiteFormState> {
+  const userId = await requireUserId();
+  const { values, domain, errors } = readSiteForm(formData);
+  if (!domain || Object.keys(errors).length > 0) return invalid(values, errors);
+
+  const timezoneInput = String(formData.get("timezone") ?? "");
+  const timezone = isValidTimezone(timezoneInput) ? timezoneInput : "UTC";
+
+  const db = getDb();
+  const [{ total }] = await db
+    .select({ total: count() })
+    .from(sites)
+    .where(eq(sites.ownerId, userId));
+  if (total >= MAX_SITES_PER_USER) {
+    return invalid(values, {}, `You can add up to ${MAX_SITES_PER_USER} websites.`);
+  }
+
+  let siteId: string | undefined;
+  // A tracking ID collision is astronomically unlikely, but retry if it happens.
+  for (let attempt = 0; attempt < 3 && !siteId; attempt++) {
+    try {
+      const [site] = await db
+        .insert(sites)
+        .values({
+          ownerId: userId,
+          name: values.name,
+          domain,
+          timezone,
+          trackingId: generateTrackingId(),
+        })
+        .returning({ id: sites.id });
+      siteId = site.id;
+    } catch (error) {
+      const constraint = violatedConstraint(error);
+      if (constraint === "sites_owner_domain_key") {
+        return invalid(values, { domain: DUPLICATE_DOMAIN });
+      }
+      if (constraint !== "sites_tracking_id_key") {
+        console.error("createSite failed", error);
+        return invalid(values, {}, "Couldn't add the website. Please try again.");
+      }
+    }
+  }
+  if (!siteId) {
+    return invalid(values, {}, "Couldn't add the website. Please try again.");
+  }
+
+  updateTag(cacheTags.userSites(userId));
+  redirect(`/dashboard/${siteId}`);
+}
+
+export async function updateSite(
+  siteId: string,
+  _previous: SiteFormState,
+  formData: FormData,
+): Promise<SiteFormState> {
+  const userId = await requireUserId();
+  const { values, domain, errors } = readSiteForm(formData);
+  if (!domain || Object.keys(errors).length > 0) return invalid(values, errors);
+  if (!isUuid(siteId)) return invalid(values, {}, "Website not found.");
+
+  let updated: { trackingId: string } | undefined;
+  try {
+    [updated] = await getDb()
+      .update(sites)
+      .set({ name: values.name, domain })
+      .where(and(eq(sites.id, siteId), eq(sites.ownerId, userId)))
+      .returning({ trackingId: sites.trackingId });
+  } catch (error) {
+    if (violatedConstraint(error) === "sites_owner_domain_key") {
+      return invalid(values, { domain: DUPLICATE_DOMAIN });
+    }
+    console.error("updateSite failed", error);
+    return invalid(values, {}, "Couldn't save your changes. Please try again.");
+  }
+  if (!updated) return invalid(values, {}, "Website not found.");
+
+  updateTag(cacheTags.userSites(userId));
+  updateTag(cacheTags.site(siteId));
+  // The collect endpoint checks the domain, so refresh its copy too.
+  updateTag(cacheTags.tracking(updated.trackingId));
+  return { status: "success", message: "Changes saved.", values: { ...values, domain } };
+}
+
+export async function setTrackingEnabled(
+  siteId: string,
+  enabled: boolean,
+): Promise<{ ok: boolean }> {
+  const userId = await requireUserId();
+  if (!isUuid(siteId) || typeof enabled !== "boolean") return { ok: false };
+
+  const [updated] = await getDb()
+    .update(sites)
+    .set({ trackingEnabled: enabled })
+    .where(and(eq(sites.id, siteId), eq(sites.ownerId, userId)))
+    .returning({ trackingId: sites.trackingId });
+  if (!updated) return { ok: false };
+
+  updateTag(cacheTags.userSites(userId));
+  updateTag(cacheTags.site(siteId));
+  updateTag(cacheTags.tracking(updated.trackingId));
+  return { ok: true };
+}
+
+export async function deleteSite(siteId: string): Promise<{ ok: false }> {
+  const userId = await requireUserId();
+  if (!isUuid(siteId)) return { ok: false };
+
+  // Its events are deleted with it (ON DELETE CASCADE).
+  const [deleted] = await getDb()
+    .delete(sites)
+    .where(and(eq(sites.id, siteId), eq(sites.ownerId, userId)))
+    .returning({ trackingId: sites.trackingId });
+  if (!deleted) return { ok: false };
+
+  updateTag(cacheTags.userSites(userId));
+  updateTag(cacheTags.site(siteId));
+  updateTag(cacheTags.tracking(deleted.trackingId));
+  updateTag(cacheTags.stats(siteId));
+  redirect("/dashboard");
+}

@@ -15,9 +15,11 @@ export default clerkMiddleware({
 
 export const config = {
   matcher: [
-    // Skip Next.js internals and static files, unless found in search params
-    "/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
-    // Always run for API routes
-    "/(api|trpc)(.*)",
+    // Skip Next.js internals and static files, unless found in search params.
+    // Also skip the public collect endpoint: it's called from customers'
+    // websites, never carries a Clerk session, and must stay fast.
+    "/((?!_next|api/collect|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
+    // Always run for API routes (except the collect endpoint)
+    "/(api(?!/collect)|trpc)(.*)",
   ],
 };

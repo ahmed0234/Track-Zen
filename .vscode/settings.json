@@ -10,7 +10,6 @@
     "bun.lock": true,
     "eslint.config.mjs": true,
     "next-env.d.ts": true,
-    "README.md": true,
     ".gitignore": true,
     ".next": true,
     ".vscode": true
@@ -20,7 +19,6 @@
     "bun.lock",
     "eslint.config.mjs",
     "next-env.d.ts",
-    "README.md",
     ".gitignore",
     ".next",
     ".vscode"

@@ -13,7 +13,14 @@ import * as schema from "@/db/schema";
 // long-running Node runtimes: one pool per instance, reused across requests.
 // The app can't use the Edge runtime (Cache Components requires Node.js), so
 // the HTTP/WebSocket serverless driver isn't needed.
-export const relations = defineRelations(schema);
+export const relations = defineRelations(schema, (r) => ({
+  sites: {
+    events: r.many.events(),
+  },
+  events: {
+    site: r.one.sites({ from: r.events.siteId, to: r.sites.id }),
+  },
+}));
 
 export type Database = NodePgDatabase<typeof relations>;
 
