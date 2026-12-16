@@ -57,6 +57,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
+      // The landing page scrolls smoothly to its sections; this tells Next.js
+      // to turn that off during route changes.
+      data-scroll-behavior="smooth"
       suppressHydrationWarning
       className={`${fontVariables} h-full antialiased`}
     >

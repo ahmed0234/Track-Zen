@@ -4,6 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 @AGENTS.md
 
+## What TrackZen is
+
+Privacy-friendly website analytics (no cookies, no stored IPs). Users add websites to a **workspace** (their personal one, or a team workspace built on Clerk Organizations), install one script tag (`t.js`), and get per-website dashboards: Overview (visitors, sessions, duration, bounce, scroll depth, pages, sources, countries, devices, live activity), Sources (channels and platforms compared), Conversions (successful form submissions, with CTA clicks as separate engagement) and Settings (snippet, tracking switches, tracking-link generator). Team workspaces have members with roles and email invitations (Members page).
+
+`README.md` is the full reference: features, data model, request flow, tracking and attribution rules, decisions, and **"Status and next steps"** (what is deployed, what is untested, open tasks). Read it at the start of a session. **Next planned work: Stripe subscriptions** (plans, billing, access by subscription status), README open task 1; nothing for it exists yet.
+
 ## Commands
 
 Package manager is **Bun** (`packageManager: bun@1.4.5`, `bun.lock`). Don't use npm/yarn/pnpm, which would create a second lockfile.
@@ -18,9 +24,13 @@ There is no test runner set up yet. Verify UI and tracking changes in a real bro
 
 Project status, decisions and open tasks are in `README.md` ("Decisions" and "Status and next steps"). Update that section when finishing a piece of work.
 
+**`.env.local` is the production database** (default Neon branch), and drizzle-kit reads it: `bun run db:migrate` migrates production. Test schema changes on a Neon branch whose URLs go in a temporary `.env.development.local` (it wins over `.env.local` for `next dev` and drizzle-kit), and delete that file afterwards. Production migrations need the user's explicit go-ahead.
+
+Environment variables (names only; values live in `.env.local` and Vercel, never in code or docs): `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `CLERK_WEBHOOK_SIGNING_SECRET` (not set locally), `RESEND_API_KEY`, `EMAIL_FROM`, `APP_URL` (set to the production URL in `.env.local`, so invitations sent from `bun dev` link to production). Production: https://track-zen-three.vercel.app on Vercel, still with Clerk development keys.
+
 ## Stack and architecture
 
-TrackZen is an early-stage website-analytics app on Next.js **16.5** App Router (React 19.3, TypeScript strict, Tailwind CSS v4, shadcn/ui on Base UI, Neon Postgres + Drizzle).
+Next.js **16.5** App Router (React 19.3, TypeScript strict, Tailwind CSS v4, shadcn/ui on Base UI, recharts), Neon Postgres + Drizzle, Clerk (auth and Organizations, free plan only), Resend (invitation emails, plain `fetch`), Bun.
 
 Settings that change how code must be written:
 
@@ -71,7 +81,8 @@ Settings that change how code must be written:
   - Visitors are hashed with a daily salt (`lib/analytics/visitor.ts`). No cookies are set and no IPs are stored.
   - Geo data comes from Vercel headers and is empty locally.
   - `POST /api/webhooks/clerk` deletes a user's personal workspace (and its sites) on `user.deleted` and clears them as owner of organizations, and deletes an organization's workspace on `organization.deleted`. It needs `CLERK_WEBHOOK_SIGNING_SECRET` and the endpoint subscribed in the Clerk Dashboard.
-- **Design system.** Colors are the purple/indigo tokens in `globals.css`, contrast-checked for both modes. It also adds the `bg-aurora` and `bg-dot-grid` utilities, `shadow-card`, `success`, and chart slots 1–4 (a colorblind-validated order). Use the tokens and don't add raw colors. Route groups: `(marketing)` and `(auth)` use `SiteHeader`, and `/dashboard` has its own sidebar shell.
+- **Design system.** Colors are the purple/indigo tokens in `globals.css`, contrast-checked for both modes. It also adds the `bg-aurora` and `bg-dot-grid` utilities, `shadow-card`, `success`, and chart slots 1–4 (a colorblind-validated order). Use the tokens and don't add raw colors. Route groups: `(auth)` uses `SiteHeader`, `/dashboard` has its own sidebar shell, and `(marketing)` (the landing page) has `components/landing/landing-header.tsx`. Both public headers share `components/header-auth-actions.tsx`.
+- **Landing page (`/`, `components/landing/`)** is always dark: the `(marketing)` layout puts `landing dark` on its wrapper, and `landing-document.tsx` adds `dark` and `landing-page` to `<html>` while the page is visible (its effect cleanup runs when `<Activity>` hides the page, restoring the user's theme). It is set entirely in Manrope (a scoped base rule in `globals.css`). Landing tokens (`bg-night`, `shadow-landing`, `bg-landing-hero`) and the `reveal-*` chart animations (driven by `reveal.tsx`, off with reduced motion) live in `globals.css`. Example numbers come only from `components/landing/data.ts` and must stay limited to metrics the product really reports. Charts are hand-written SVG (`chart-path.ts`, arithmetic only so server and client output match); don't pull recharts into the landing page.
 - **Auth is Clerk (`@clerk/nextjs` 7, Core 3).**
   - `proxy.ts` (Next 16's name for middleware) runs `clerkMiddleware()`, which only provides the session. It is given just `signInUrl`/`signUpUrl`, and its matcher skips `/api/collect`. Don't add `createRouteMatcher` (deprecated) or access rules there.
   - Every protected page, Route Handler and Server Function calls `await auth.protect()` itself. A protected page also needs a `loading.tsx` beside it, because under Cache Components request reads must be inside a Suspense boundary (see `app/dashboard`).
@@ -82,5 +93,7 @@ Settings that change how code must be written:
   - Sign-in and sign-up are the app's own pages: `app/(auth)/sign-in/[[...sign-in]]` and `app/(auth)/sign-up/[[...sign-up]]`, with `<SignIn />`/`<SignUp />` in `<Suspense>`.
   - The URLs and the post-auth fallback (`/dashboard`) are defined once in `lib/auth-routes.ts`. They're passed to both `clerkMiddleware({ signInUrl, signUpUrl })`, which handles server-side `auth.protect()` redirects, and the `<ClerkProvider>` props, which handle client components and fallback redirects. Change them there, not via `NEXT_PUBLIC_CLERK_*` env vars.
   - Clerk's `appearance.variables` point at the shadcn CSS variables, so Clerk UI follows light/dark mode. Fonts use the `next/font` variables, because Tailwind's `--font-*` theme vars are inlined, not emitted.
+  - **Organizations (free plan only: built-in `org:admin`/`org:member`, no custom roles or Clerk Billing).** Enabled in the Clerk Dashboard with membership optional, so a session with no active organization is the user's personal workspace. The active workspace always comes from the session (`auth()`), never from a URL or form field. The owner role is TrackZen's (`workspaces.owner_user_id`); the organization's public metadata `ownerUserId` mirrors it for display only. TrackZen turns off `admin_delete_enabled` so only the owner deletes an organization (through `deleteWorkspace`).
+  - Invitation flow: `inviteMember` creates the Clerk invitation (`notify: false`, 7 days, `redirect_url` = `appUrl()/invitations/accept?org=…`) and emails Clerk's signed link via Resend. `/invitations/accept` (`components/dashboard/workspace/accept-invitation.tsx`) sends signed-out users to sign-in/sign-up with `__clerk_ticket`, then activates the workspace. Decline = server-side revoke after checking the invitation is the user's own (`declineInvitation`).
   - For Clerk work, load the `clerk-nextjs-patterns` skill.
 - **Drizzle agent tooling:** load the `drizzle` skill (`.agents/skills/drizzle`, symlinked into `.claude/skills`) for Drizzle work, and prefer the `drizzle` MCP server in `.mcp.json` (`bun run drizzle-kit mcp`) when it's connected. Run drizzle-kit through Bun, never `bunx`/`npx -y`. After upgrading drizzle-kit, refresh the skill with `bun run drizzle-kit skills`.

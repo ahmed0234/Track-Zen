@@ -51,10 +51,16 @@ Environment variables live in `.env.local` (gitignored):
 | `CLERK_WEBHOOK_SIGNING_SECRET` | Verifies Clerk webhooks. **Not set yet** (see [Status](#status-and-next-steps)) |
 | `RESEND_API_KEY` | Resend API key, for invitation emails |
 | `EMAIL_FROM` | Sender, e.g. `Track Zen <Tracking@ikhtiyaar.com>` (a domain verified in Resend) |
-| `APP_URL` | Optional. Public URL used in invitation links, e.g. `https://track-zen-three.vercel.app`. Without it: Vercel's production domain on production deployments, the deployment URL on previews, `http://localhost:3000` in development |
+| `APP_URL` | Optional. Public URL used in invitation links, e.g. `https://track-zen-three.vercel.app`. Without it: Vercel's production domain on production deployments, the deployment URL on previews, `http://localhost:3000` in development. `.env.local` sets the production URL, so invitations sent from `bun dev` link to production; override it to test invitation links locally |
 
 `neon deploy` (Neon CLI, project linked through the gitignored `.neon` file)
 applies `neon.ts` and writes the Neon variables into `.env.local`.
+
+**`.env.local` points at the production database** (the default Neon branch),
+and drizzle-kit reads it too: `bun run db:migrate` migrates production. To try
+a schema change first, create a Neon branch and put its two URLs in a
+temporary `.env.development.local` (it overrides `.env.local` for `next dev`
+and drizzle-kit); delete it afterwards.
 
 Other commands:
 
@@ -83,7 +89,7 @@ Geo data (country, region, city) only exists on Vercel.
 
 ```
 app/
-  (marketing)/        landing page (static)
+  (marketing)/        landing page (prerendered; sections in components/landing/)
   (auth)/             sign-in and sign-up pages (Clerk components), invitations/accept (where invitation links land)
   dashboard/          sidebar app shell, onboarding, /new, members, [siteId] overview, sources, conversions and settings
   dashboard/actions.ts  Server Actions: create, update, delete a website, turn page view or conversion tracking on/off
@@ -413,8 +419,9 @@ blocked request means an ad blocker; a `204` response names the reason in its
 
 ## Decisions
 
-- **One shared database, tenant key `owner_id`** (the Clerk user ID). Analytics
-  rows never store an owner; the account is always reached through the site.
+- **One shared database, tenant key `sites.workspace_id`** (see Workspaces).
+  Analytics rows never store a workspace or user; the tenant is always reached
+  through the site.
 - **No cookies, no stored IPs.** Visitors are a SHA-256 hash of site, IP, user
   agent and a daily salt. Unique visitors are therefore counted per day, and
   totals over several days are approximate.
@@ -424,7 +431,10 @@ blocked request means an ad blocker; a `204` response names the reason in its
   the first visit cached empty numbers.
 - **Reports use the website's time zone** (stored on creation from the
   browser). The "Your websites" sparklines use UTC days to share one axis.
-- **Limits:** 50 websites per user; ingestion payloads up to 4 KB.
+- **Limits:** 50 websites per workspace; 10 owned organization workspaces per
+  user; 50 pending invitations per workspace; members per organization follow
+  Clerk's limit (5 by default, up to 20 on the free plan); ingestion payloads
+  up to 4 KB.
 - **Two tracking switches replace the old `tracking_enabled` flag.** The
   migration renamed it to `track_pageviews` (existing values kept) and added
   `track_conversions`, on by default for new and existing websites. The server
@@ -485,11 +495,31 @@ blocked request means an ad blocker; a `204` response names the reason in its
   address.
 - **Design system:** purple/indigo tokens in `app/globals.css`, contrast-checked
   in light and dark mode; chart colors are a colorblind-validated order.
+- **The landing page is always dark and set in Manrope** (2026-12-17), unlike
+  the app (theme toggle, League Spartan headings). It tells one story: the
+  hero's working miniature dashboard, then one chapter per question a website
+  owner asks (traffic, sources, pages, visitors, conversions, which marketing
+  works), each answered with a close-up of the dashboard. All numbers are one
+  made-up example site (`components/landing/data.ts`, labelled "example
+  data") and only show metrics the product really reports. No testimonials,
+  customer counts, pricing or integrations that don't exist.
 
 ## Status and next steps
 
-_Status as of 2026-12-17._
+_Status as of 2026-12-17._ Everything below is built and was verified as
+described; nothing is committed since `269de14` (conversions), and the
+workspaces and engagement work is **not deployed** (see open task 2).
 
+- **Landing page redesign** (2026-12-17): dark, story-led landing page at `/`
+  with an interactive dashboard preview (range tabs, chart tooltip with
+  keyboard support), source explorer, and sections for traffic, sources,
+  pages and scroll depth, visitors, conversions, source comparison, setup,
+  privacy and teams. Section links in a new floating header (mobile menu
+  included); the auth pages keep `SiteHeader`. Verified with `next dev` in
+  Edge at 1440, 820 and 390 px: no console or hydration errors, 11 interaction
+  checks (tabs, tooltip, source highlight, section links, mobile menu, the
+  user's light theme restored on leaving the page and dark again on Back,
+  reduced motion), and the production build.
 - **Team workspaces** (2026-12-17): migrations `20261216210233_workspaces`,
   `20261216210240_workspaces_backfill` and `20261216210250_workspaces_required`
   (applied to production on 2026-12-17: its one website moved into its owner's
@@ -506,10 +536,6 @@ _Status as of 2026-12-17._
   browser or server errors; type-check, lint and production build. Not tested:
   the sign-up path of an invitation link (Clerk's bot protection blocks
   automated sign-ups), role changes, transfer, leave, delete and expiry.
-
-Done and verified (type-check, lint on app code, production build, and an
-end-to-end browser test of 34 checks covering sign-up, site creation, ingestion,
-dashboard numbers, website isolation, settings, deletion and the Clerk webhook):
 
 - **Scroll depth, session duration, forms-only conversions and source
   filtering** (2026-12-17): migration `20261216184515_engagement` (new
@@ -575,28 +601,37 @@ dashboard numbers, website isolation, settings, deletion and the Clerk webhook):
 
 Open tasks, roughly in priority order:
 
-1. **Deploy team workspaces now:** add `RESEND_API_KEY`, `EMAIL_FROM` and
-   `APP_URL` in Vercel, then deploy. The migrations are already on production,
-   so until this deploy the live site can't add websites (the new
-   `workspace_id` column is required); viewing and tracking still work.
-   In the Clerk Dashboard: subscribe the webhook to `organization.deleted`
-   (with `user.deleted`), optionally raise the member limit from 5 to 20
-   (free), and when moving to a production Clerk instance, enable
-   Organizations there with **Membership optional** (personal workspaces need it).
-2. **Deploy the engagement work** (its migration is already on production).
-   Until visitors' browsers refresh `t.js` (up to a day), their visits have no
-   engagement data and are left out of duration, bounce and scroll numbers.
-   Then **run `bun run db:backfill-attribution` once more** to fill events the old production code records in the meantime.
-   Visitors' browsers cache the old `t.js` for up to a day; until they refresh,
-   their page views on multi-page sites can't be marked as entries and their
-   conversions are credited from the visitor's entries only.
+1. **Next session: Stripe subscriptions** (planned 2026-12-18; nothing is
+   installed or written yet). Subscription plans, Stripe Checkout and billing
+   management, Stripe webhooks, and access control based on subscription
+   status. Open questions to settle first: whether a subscription belongs to a
+   workspace (likely, since websites and members live there) or to a user;
+   what each plan limits (websites, members, data retention, features); what
+   happens to data when a subscription lapses; and how plan checks join the
+   existing `can()` permission rules (`lib/dal/workspaces.ts`) so the server
+   still enforces everything. Stripe was chosen over Clerk Billing; the app
+   stays on Clerk's free plan.
+2. **Deploy the uncommitted work** (workspaces and engagement). All its
+   migrations are already on production, so until this deploy the live site
+   can't add websites (the new `workspace_id` column is required); viewing and
+   tracking still work.
+   - Vercel: add `RESEND_API_KEY`, `EMAIL_FROM` and `APP_URL`; confirm
+     `CLERK_WEBHOOK_SIGNING_SECRET` is set.
+   - Clerk Dashboard: subscribe `/api/webhooks/clerk` to `user.deleted` and
+     `organization.deleted` (until then deleted accounts and organizations keep
+     their data; the webhook only cleans up, nothing is synced); optionally
+     raise the member limit from 5 to 20 (free).
+   - After deploying, run `bun run db:backfill-attribution` once more to fill
+     events the old production code recorded meanwhile. Visitors' browsers
+     cache the old `t.js` for up to a day; until then their visits have no
+     engagement data, their page views on multi-page sites can't be marked as
+     entries, and their conversions are credited from earlier entries only.
 3. **Clerk production instance:** production still uses development keys
    (`pk_test_…`). A production instance needs a custom domain added in both
-   Clerk and Vercel.
-4. **Clerk webhook:** confirm `CLERK_WEBHOOK_SIGNING_SECRET` is set in Vercel
-   and `/api/webhooks/clerk` is subscribed to `user.deleted` in the Clerk
-   Dashboard. Until then the endpoint rejects every request and deleted
-   accounts keep their data. (The webhook only cleans up; users are not synced.)
+   Clerk and Vercel, and Organizations enabled there with **Membership
+   optional** (personal workspaces need it).
+4. **Test the untested workspace paths:** the sign-up path of an invitation
+   link, role changes, ownership transfer, leave, delete and expiry.
 5. **Per-platform install instructions** on the Settings page (tabs for HTML,
    WordPress, Next.js, SvelteKit, tag managers, with the limits above). Proposed, not started.
 6. **Automated tests.** There is no test runner. The end-to-end, `t.js`

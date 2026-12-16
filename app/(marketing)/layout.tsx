@@ -1,17 +1,15 @@
-import { Brand } from "@/components/brand";
-import { SiteHeader } from "@/components/site-header";
+import { LandingDocument } from "@/components/landing/landing-document";
+import { LandingHeader } from "@/components/landing/landing-header";
 
+// The landing page is always dark: `dark` on this wrapper applies the dark
+// tokens from the first paint, and LandingDocument extends them to the whole
+// document while the page is shown.
 export default function MarketingLayout({ children }: LayoutProps<"/">) {
   return (
-    <>
-      <SiteHeader />
+    <div className="landing dark flex flex-1 flex-col bg-night text-foreground">
+      <LandingDocument />
+      <LandingHeader />
       <main className="flex flex-1 flex-col">{children}</main>
-      <footer className="border-t border-border/60">
-        <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-4 px-4 py-8 text-sm text-muted-foreground sm:flex-row sm:px-6">
-          <Brand />
-          <p>Privacy-friendly website analytics.</p>
-        </div>
-      </footer>
-    </>
+    </div>
   );
 }
