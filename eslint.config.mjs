@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Generated from tracker/t.js by `bun run build:tracker`.
+    "public/t.js",
   ]),
 ]);
 

@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "bun run build:tracker && next build",
+    "build:tracker": "bun build tracker/t.js --minify --target browser --outfile public/t.js",
     "start": "next start",
     "lint": "eslint",
     "db:generate": "drizzle-kit generate",

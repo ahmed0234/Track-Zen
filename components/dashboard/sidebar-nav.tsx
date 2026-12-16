@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LayoutDashboard, Plus, Settings2 } from "lucide-react";
+import { LayoutDashboard, MousePointerClick, Plus, Settings2 } from "lucide-react";
 
 import {
   SidebarGroup,
@@ -30,6 +30,11 @@ export function SidebarNav() {
   const siteItems = siteId
     ? [
         { href: `/dashboard/${siteId}`, label: "Overview", icon: LayoutDashboard },
+        {
+          href: `/dashboard/${siteId}/conversions`,
+          label: "Conversions",
+          icon: MousePointerClick,
+        },
         { href: `/dashboard/${siteId}/settings`, label: "Settings", icon: Settings2 },
       ]
     : [{ href: "/dashboard", label: "Overview", icon: LayoutDashboard }];

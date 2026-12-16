@@ -67,7 +67,7 @@ async function SiteOverview({
               {site.domain}
               <ExternalLink className="size-3.5" aria-label="(opens in a new tab)" />
             </a>
-            {site.trackingEnabled ? (
+            {site.trackPageviews || site.trackConversions ? (
               <Badge variant="secondary" className="gap-1.5 text-success">
                 <span className="size-1.5 rounded-full bg-success" aria-hidden />
                 Tracking active

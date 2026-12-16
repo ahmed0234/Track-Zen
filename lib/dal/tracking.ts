@@ -10,7 +10,8 @@ import { getDb } from "@/lib/db";
 export type CollectSite = {
   id: string;
   domain: string;
-  trackingEnabled: boolean;
+  trackPageviews: boolean;
+  trackConversions: boolean;
 };
 
 // The site a tracking ID belongs to, as the public collect endpoint needs it.
@@ -28,7 +29,8 @@ export async function getSiteForCollect(
     .select({
       id: sites.id,
       domain: sites.domain,
-      trackingEnabled: sites.trackingEnabled,
+      trackPageviews: sites.trackPageviews,
+      trackConversions: sites.trackConversions,
     })
     .from(sites)
     .where(eq(sites.trackingId, trackingId))

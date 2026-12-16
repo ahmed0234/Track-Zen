@@ -7,7 +7,7 @@ import { DeleteSiteButton } from "@/components/dashboard/delete-site-button";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { SiteForm } from "@/components/dashboard/site-form";
 import { TrackingSnippet } from "@/components/dashboard/tracking-snippet";
-import { TrackingToggle } from "@/components/dashboard/tracking-toggle";
+import { TrackingControls } from "@/components/dashboard/tracking-controls";
 import {
   Card,
   CardContent,
@@ -80,13 +80,19 @@ async function SiteSettings({
         <div className="flex flex-col gap-6">
           <Card>
             <CardHeader>
-              <CardTitle className="text-lg font-semibold">Tracking</CardTitle>
+              <CardTitle className="text-lg font-semibold">What to track</CardTitle>
               <CardDescription>
-                Pause tracking at any time without removing the snippet.
+                Turn each kind of data on or off independently, without
+                touching the snippet. Changes apply within a few minutes.
+                No cookies are set and no IP addresses are stored.
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <TrackingToggle siteId={site.id} enabled={site.trackingEnabled} />
+              <TrackingControls
+                siteId={site.id}
+                pageviews={site.trackPageviews}
+                conversions={site.trackConversions}
+              />
             </CardContent>
           </Card>
 
@@ -105,22 +111,94 @@ async function SiteSettings({
           </Card>
         </div>
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg font-semibold">General</CardTitle>
-            <CardDescription>The website&apos;s name and domain.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <SiteForm
-              action={updateSite.bind(null, site.id)}
-              defaultValues={{ name: site.name, domain: site.domain }}
-              submitLabel="Save changes"
-              pendingLabel="Saving…"
-            />
-          </CardContent>
-        </Card>
+        <div className="flex flex-col gap-6">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-lg font-semibold">General</CardTitle>
+              <CardDescription>The website&apos;s name and domain.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <SiteForm
+                action={updateSite.bind(null, site.id)}
+                defaultValues={{ name: site.name, domain: site.domain }}
+                submitLabel="Save changes"
+                pendingLabel="Saving…"
+              />
+            </CardContent>
+          </Card>
+
+          <DetectionCard />
+        </div>
       </div>
     </div>
+  );
+}
+
+const code = "rounded bg-muted px-1 py-0.5 font-mono text-[0.8125rem] text-foreground";
+
+// How the snippet recognizes conversions, and how to adjust it.
+function DetectionCard() {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-lg font-semibold">How CTAs and forms are detected</CardTitle>
+        <CardDescription>
+          Works automatically with the snippet above, on WordPress, plain HTML,
+          Next.js and other frameworks, including buttons added after the page
+          loads.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4 text-sm leading-relaxed">
+        <ul className="flex list-disc flex-col gap-1.5 pl-5 text-muted-foreground marker:text-primary/60">
+          <li>
+            <span className="text-foreground">Counted as CTA clicks:</span>{" "}
+            buttons and links that ask for an action, such as Call now, Book
+            now, Get a quote, Hire me, Contact us, Schedule a consultation or
+            Request a callback, plus phone, email, WhatsApp and booking-service
+            links.
+          </li>
+          <li>
+            <span className="text-foreground">Not counted:</span> Learn more,
+            Read more, See results, plain menu links and other navigation.
+            Each button counts once per page view.
+          </li>
+          <li>
+            <span className="text-foreground">Form submissions</span> count only
+            once the form is sent successfully: not when validation fails, and
+            not for search, sign-in or comment forms.
+          </li>
+        </ul>
+        <div className="flex flex-col gap-2 rounded-lg bg-muted/50 p-3">
+          <p className="font-medium">Fine-tune with HTML attributes</p>
+          <dl className="grid gap-2 text-muted-foreground">
+            <div>
+              <dt className="inline">
+                <code className={code}>data-tz-cta=&quot;Name&quot;</code>
+              </dt>{" "}
+              <dd className="inline">tracks any element as a CTA, under that name.</dd>
+            </div>
+            <div>
+              <dt className="inline">
+                <code className={code}>data-tz-ignore</code>
+              </dt>{" "}
+              <dd className="inline">never tracks the element or form, or anything inside it.</dd>
+            </div>
+            <div>
+              <dt className="inline">
+                <code className={code}>data-tz-form=&quot;Name&quot;</code>
+              </dt>{" "}
+              <dd className="inline">names a form in your reports.</dd>
+            </div>
+            <div>
+              <dt className="inline">
+                <code className={code}>data-tz-section=&quot;Name&quot;</code>
+              </dt>{" "}
+              <dd className="inline">names the page section its CTAs belong to.</dd>
+            </div>
+          </dl>
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 

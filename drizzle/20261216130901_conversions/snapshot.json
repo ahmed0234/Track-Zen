@@ -1,0 +1,424 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "972d50d4-6514-4b30-98e4-505d1e34399e",
+  "prevIds": [
+    "f3978fd5-25a1-400f-b2c1-67b790cc55af"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "conversion_kind"
+      ],
+      "writes": [
+        "s|enum|public.conversion_kind",
+        "n|enum|public.conversion_kind",
+        "e|enum|public.conversion_kind",
+        "n|type|public.conversion_kind"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "element_placement"
+      ],
+      "writes": [
+        "s|enum|public.element_placement",
+        "n|enum|public.element_placement",
+        "e|enum|public.element_placement",
+        "n|type|public.element_placement"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "event_type"
+      ],
+      "writes": [
+        "s|enum|public.event_type"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "rename_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "sites",
+        "tracking_enabled"
+      ],
+      "writes": [
+        "s|col|public.sites.tracking_enabled",
+        "n|col|public.sites.tracking_enabled",
+        "s|col|public.sites.track_pageviews",
+        "n|col|public.sites.track_pageviews"
+      ],
+      "reads": [
+        "n|tbl|public.sites",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "events",
+        "conversion_kind"
+      ],
+      "writes": [
+        "s|col|public.events.conversion_kind",
+        "n|col|public.events.conversion_kind",
+        "e|col|public.events.conversion_kind"
+      ],
+      "reads": [
+        "n|tbl|public.events",
+        "n|sch|public",
+        "n|enum|public.conversion_kind"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "events",
+        "element_label"
+      ],
+      "writes": [
+        "s|col|public.events.element_label",
+        "n|col|public.events.element_label",
+        "e|col|public.events.element_label"
+      ],
+      "reads": [
+        "n|tbl|public.events",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "events",
+        "element_placement"
+      ],
+      "writes": [
+        "s|col|public.events.element_placement",
+        "n|col|public.events.element_placement",
+        "e|col|public.events.element_placement"
+      ],
+      "reads": [
+        "n|tbl|public.events",
+        "n|sch|public",
+        "n|enum|public.element_placement"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "events",
+        "element_section"
+      ],
+      "writes": [
+        "s|col|public.events.element_section",
+        "n|col|public.events.element_section",
+        "e|col|public.events.element_section"
+      ],
+      "reads": [
+        "n|tbl|public.events",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "events",
+        "element_target"
+      ],
+      "writes": [
+        "s|col|public.events.element_target",
+        "n|col|public.events.element_target",
+        "e|col|public.events.element_target"
+      ],
+      "reads": [
+        "n|tbl|public.events",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "events",
+        "element_selector"
+      ],
+      "writes": [
+        "s|col|public.events.element_selector",
+        "n|col|public.events.element_selector",
+        "e|col|public.events.element_selector"
+      ],
+      "reads": [
+        "n|tbl|public.events",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "sites",
+        "track_conversions"
+      ],
+      "writes": [
+        "s|col|public.sites.track_conversions",
+        "n|col|public.sites.track_conversions",
+        "e|col|public.sites.track_conversions"
+      ],
+      "reads": [
+        "n|tbl|public.sites",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "events",
+        "events_site_conversion_time_idx"
+      ],
+      "writes": [
+        "s|idx|public.events_site_conversion_time_idx",
+        "n|idx|public.events_site_conversion_time_idx",
+        "e|idx|public.events_site_conversion_time_idx",
+        "n|rel|public.events_site_conversion_time_idx"
+      ],
+      "reads": [
+        "n|tbl|public.events",
+        "n|sch|public",
+        "n|col|public.events.site_id",
+        "n|col|public.events.occurred_at"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "rename",
+      "key": "columns\u0000[\"public\",\"sites\",\"tracking_enabled\"]",
+      "set": {
+        "name": "track_pageviews"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "conversion_kind",
+        "values": [
+          "call",
+          "booking",
+          "consultation",
+          "quote",
+          "hire",
+          "contact",
+          "callback",
+          "other"
+        ],
+        "entityType": "enums"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "element_placement",
+        "values": [
+          "header",
+          "navigation",
+          "main",
+          "sidebar",
+          "footer",
+          "popup",
+          "floating"
+        ],
+        "entityType": "enums"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "conversion_kind",
+        "type": "conversion_kind",
+        "typeSchema": "public",
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "element_label",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "element_placement",
+        "type": "element_placement",
+        "typeSchema": "public",
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "element_section",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "element_target",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "element_selector",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "sites",
+        "name": "track_conversions",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "events",
+        "name": "events_site_conversion_time_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "site_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "occurred_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"type\" <> 'pageview'",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "enums\u0000[\"public\",\"event_type\"]",
+      "set": {
+        "values": [
+          "pageview",
+          "cta_click",
+          "form_submit"
+        ]
+      }
+    }
+  ]
+}

@@ -9,6 +9,8 @@ export type BreakdownTab = {
   value: string;
   label: string;
   labelHeader: string;
+  // Defaults to "Visitors".
+  valueHeader?: string;
   items: BarListItem[];
   emptyText?: string;
 };
@@ -30,7 +32,11 @@ export function BreakdownTabs({ tabs }: { tabs: BreakdownTab[] }) {
       {tabs.map((tab) => (
         <TabsContent key={tab.value} value={tab.value} className="pt-3">
           {tab.items.length > 0 ? (
-            <BarList items={tab.items} labelHeader={tab.labelHeader} valueHeader="Visitors" />
+            <BarList
+              items={tab.items}
+              labelHeader={tab.labelHeader}
+              valueHeader={tab.valueHeader ?? "Visitors"}
+            />
           ) : (
             <p className="px-4 py-10 text-center text-sm text-balance text-muted-foreground">
               {tab.emptyText ?? "No data for this period"}

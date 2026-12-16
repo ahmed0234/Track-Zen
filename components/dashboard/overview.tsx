@@ -56,7 +56,7 @@ import {
   getSitesActivity,
   getSources,
   getTopPages,
-  hasPageviews,
+  hasEvents,
 } from "@/lib/dal/analytics";
 import { getMySites, type OwnedSite } from "@/lib/dal/sites";
 import { countryName, formatCount, formatPercent, relativeChange } from "@/lib/format";
@@ -69,27 +69,46 @@ import { getAppOrigin, trackingSnippet } from "@/lib/snippet";
 // ---------------------------------------------------------------------------
 // Setup notices
 
+export function SettingsLink({ site }: { site: OwnedSite }) {
+  return (
+    <Link
+      href={`/dashboard/${site.id}/settings`}
+      className="font-medium text-primary underline-offset-4 hover:underline"
+    >
+      Open settings
+    </Link>
+  );
+}
+
 export async function SetupNotice({ site }: { site: OwnedSite }) {
-  if (!site.trackingEnabled) {
+  if (!site.trackPageviews && !site.trackConversions) {
     return (
       <Alert>
         <PauseCircle />
         <AlertTitle>Tracking is paused for {site.domain}</AlertTitle>
         <AlertDescription>
-          New page views are ignored until you turn tracking back on. Your
-          existing data stays available.{" "}
-          <Link
-            href={`/dashboard/${site.id}/settings`}
-            className="font-medium text-primary underline-offset-4 hover:underline"
-          >
-            Open settings
-          </Link>
+          Page views, CTA clicks and form submissions are all turned off. Your
+          existing data stays available. <SettingsLink site={site} />
         </AlertDescription>
       </Alert>
     );
   }
 
-  if (await hasPageviews(site)) return null;
+  if (!site.trackPageviews) {
+    return (
+      <Alert>
+        <PauseCircle />
+        <AlertTitle>Page view tracking is off</AlertTitle>
+        <AlertDescription>
+          New page views aren&apos;t recorded, so the numbers below stop at the
+          point it was turned off. CTA clicks and form submissions are still
+          collected. <SettingsLink site={site} />
+        </AlertDescription>
+      </Alert>
+    );
+  }
+
+  if (await hasEvents(site)) return null;
 
   const snippet = trackingSnippet(await getAppOrigin(), site.trackingId);
   return (
@@ -128,7 +147,7 @@ export async function SetupNotice({ site }: { site: OwnedSite }) {
 // ---------------------------------------------------------------------------
 // KPI tiles
 
-function Change({ value, range }: { value: number | null; range: RangeKey }) {
+export function Change({ value, range }: { value: number | null; range: RangeKey }) {
   const period = `vs previous ${RANGES[range].short}`;
   if (value === null) {
     return (
@@ -156,7 +175,7 @@ function Change({ value, range }: { value: number | null; range: RangeKey }) {
   );
 }
 
-function StatCard({
+export function StatCard({
   icon: Icon,
   label,
   value,
@@ -376,7 +395,7 @@ export function ListCardSkeleton({ rows = 5, className }: { rows?: number; class
 // ---------------------------------------------------------------------------
 // Ranked lists
 
-function EmptyList({ children }: { children: React.ReactNode }) {
+export function EmptyList({ children }: { children: React.ReactNode }) {
   return (
     <p className="flex flex-1 items-center justify-center py-10 text-center text-sm text-muted-foreground">
       {children}
@@ -440,7 +459,7 @@ export async function ReferrersCard({ site, range }: { site: OwnedSite; range: R
   );
 }
 
-const deviceIcons: Record<string, LucideIcon> = {
+export const deviceIcons: Record<string, LucideIcon> = {
   desktop: Monitor,
   mobile: Smartphone,
   tablet: Tablet,
@@ -622,7 +641,7 @@ export async function WebsitesCard({ currentId }: { currentId: string }) {
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="flex items-center gap-2">
                 <span className="truncate text-sm font-semibold">{site.name}</span>
-                {site.trackingEnabled ? (
+                {site.trackPageviews || site.trackConversions ? (
                   <Badge variant="secondary" className="h-4.5 px-1.5 text-[0.7rem] text-success">
                     Active
                   </Badge>

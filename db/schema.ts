@@ -22,10 +22,42 @@ import {
 // one site through `events.site_id`. Ownership is never stored on events, so
 // it can't drift: it is always derived from the site.
 
-// Kinds of tracked events. Only page views are collected today. New kinds
-// (custom events, outbound clicks, …) are added as enum values plus nullable
+// Kinds of tracked events. New kinds are added as enum values plus nullable
 // columns on `events`, not as new tables.
-export const eventType = pgEnum("event_type", ["pageview"]);
+// - pageview: a page was opened.
+// - cta_click: a conversion button or link was clicked (Call now, Book now…).
+// - form_submit: a form was submitted successfully.
+export const eventType = pgEnum("event_type", [
+  "pageview",
+  "cta_click",
+  "form_submit",
+]);
+
+// What a conversion asks the visitor to do. Detected by the tracking script
+// from the element's text, accessible label and link destination.
+export const conversionKind = pgEnum("conversion_kind", [
+  "call",
+  "booking",
+  "consultation",
+  "quote",
+  "hire",
+  "contact",
+  "callback",
+  // Marked by the website owner with data-tz-cta, or a form whose purpose
+  // couldn't be classified.
+  "other",
+]);
+
+// Where on the page a conversion element sits.
+export const elementPlacement = pgEnum("element_placement", [
+  "header",
+  "navigation",
+  "main",
+  "sidebar",
+  "footer",
+  "popup",
+  "floating",
+]);
 
 export const deviceType = pgEnum("device_type", ["desktop", "mobile", "tablet"]);
 
@@ -46,8 +78,12 @@ export const sites = pgTable(
     domain: text().notNull(),
     // IANA time zone the dashboard uses to group traffic into days.
     timezone: text().notNull().default("UTC"),
-    // Master switch. When off, the collect endpoint drops this site's events.
-    trackingEnabled: boolean("tracking_enabled").notNull().default(true),
+    // Independent collection switches, one per kind of data. The tracking
+    // script reads them (GET /api/collect) and sends nothing for a disabled
+    // kind; the collect endpoint also drops it, so a switch applies at once.
+    trackPageviews: boolean("track_pageviews").notNull().default(true),
+    // CTA clicks and successful form submissions.
+    trackConversions: boolean("track_conversions").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -100,10 +136,30 @@ export const events = pgTable(
     device: deviceType(),
     browser: text(),
     os: text(),
+
+    // Conversion events (cta_click, form_submit) only; null for page views.
+    // Describe the page element, never the visitor: form field values are
+    // never read.
+    conversionKind: conversionKind("conversion_kind"),
+    // The CTA's text or the form's name, e.g. "Call now", "Contact form".
+    elementLabel: text("element_label"),
+    elementPlacement: elementPlacement("element_placement"),
+    // The page section it sits in, e.g. "Pricing", when one can be named.
+    elementSection: text("element_section"),
+    // Link destination (tel:, mailto:, or a URL without query string) or the
+    // form's action URL.
+    elementTarget: text("element_target"),
+    // Tag and id, e.g. "a#header-call", "form#contact-form".
+    elementSelector: text("element_selector"),
   },
   (table) => [
     // Every dashboard query filters by site and time range.
     index("events_site_time_idx").on(table.siteId, table.occurredAt),
+    // Conversions are a small fraction of events: their reports, and the
+    // duplicate check on ingestion, read this much smaller index.
+    index("events_site_conversion_time_idx")
+      .on(table.siteId, table.occurredAt)
+      .where(sql`${table.type} <> 'pageview'`),
   ],
 );
 

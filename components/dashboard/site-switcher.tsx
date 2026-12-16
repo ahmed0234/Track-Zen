@@ -24,20 +24,23 @@ export type SwitcherSite = {
   trackingEnabled: boolean;
 };
 
-// Switches between the user's websites, staying on the same page (overview or
-// settings) and keeping the selected date range.
+// Switches between the user's websites, staying on the same page (overview,
+// conversions or settings) and keeping the selected date range.
 export function SiteSwitcher({ sites }: { sites: SwitcherSite[] }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const currentId = siteIdFromPath(pathname);
   const current = sites.find((site) => site.id === currentId);
-  const onSettings = pathname.endsWith("/settings");
+  // The sub-page after /dashboard/<id>: "", "/conversions" or "/settings".
+  const subpage = currentId
+    ? (pathname.match(/^\/dashboard\/[^/]+(\/(?:conversions|settings))?/)?.[1] ?? "")
+    : "";
   const range = searchParams.get("range");
 
   const hrefFor = (id: string) =>
-    onSettings
+    subpage === "/settings"
       ? `/dashboard/${id}/settings`
-      : `/dashboard/${id}${range ? `?range=${encodeURIComponent(range)}` : ""}`;
+      : `/dashboard/${id}${subpage}${range ? `?range=${encodeURIComponent(range)}` : ""}`;
 
   return (
     <DropdownMenu>

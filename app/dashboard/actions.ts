@@ -154,22 +154,46 @@ export async function updateSite(
   return { status: "success", message: "Changes saved.", values: { ...values, domain } };
 }
 
-export async function setTrackingEnabled(
+// The kinds of data a site collects, each with its own switch.
+export type TrackingOption = "pageviews" | "conversions";
+
+const trackingColumns = {
+  pageviews: "trackPageviews",
+  conversions: "trackConversions",
+} as const satisfies Record<TrackingOption, keyof typeof sites.$inferInsert>;
+
+// Turns one kind of collection on or off. Only that switch changes, so page
+// views and conversions stay independent.
+export async function setTrackingOption(
   siteId: string,
+  option: TrackingOption,
   enabled: boolean,
 ): Promise<{ ok: boolean }> {
   const userId = await requireUserId();
-  if (!isUuid(siteId) || typeof enabled !== "boolean") return { ok: false };
+  if (
+    !isUuid(siteId) ||
+    typeof enabled !== "boolean" ||
+    !Object.hasOwn(trackingColumns, option)
+  ) {
+    return { ok: false };
+  }
 
-  const [updated] = await getDb()
-    .update(sites)
-    .set({ trackingEnabled: enabled })
-    .where(and(eq(sites.id, siteId), eq(sites.ownerId, userId)))
-    .returning({ trackingId: sites.trackingId });
+  let updated: { trackingId: string } | undefined;
+  try {
+    [updated] = await getDb()
+      .update(sites)
+      .set({ [trackingColumns[option]]: enabled })
+      .where(and(eq(sites.id, siteId), eq(sites.ownerId, userId)))
+      .returning({ trackingId: sites.trackingId });
+  } catch (error) {
+    console.error("setTrackingOption failed", error);
+    return { ok: false };
+  }
   if (!updated) return { ok: false };
 
   updateTag(cacheTags.userSites(userId));
   updateTag(cacheTags.site(siteId));
+  // The collect endpoint enforces the switches, so refresh its copy too.
   updateTag(cacheTags.tracking(updated.trackingId));
   return { ok: true };
 }

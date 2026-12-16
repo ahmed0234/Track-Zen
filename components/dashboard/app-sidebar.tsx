@@ -67,10 +67,10 @@ export function AppSidebar() {
       </SidebarContent>
       <SidebarFooter className="group-data-[collapsible=icon]:hidden">
         <div className="rounded-xl bg-linear-to-br from-primary/12 to-chart-3/10 p-4 ring-1 ring-primary/15">
-          <p className="font-heading text-sm font-semibold">Page-view analytics</p>
+          <p className="font-heading text-sm font-semibold">Traffic & conversions</p>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            Visitors, pages, sources, countries and devices for every website.
-            More reports are on the way.
+            Visitors, pages and sources, plus the CTA clicks and form
+            submissions they turn into, for every website.
           </p>
         </div>
       </SidebarFooter>

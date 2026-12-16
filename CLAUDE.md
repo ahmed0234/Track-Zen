@@ -40,17 +40,22 @@ Settings that change how code must be written:
   - In Server Components, read the current time (`Date.now()`, `new Date()`) only after `await io()` from `next/cache`, or inside `'use cache'`. Partial Prefetching resolves `auth()` and `params` during prefetches, so a clock read after them still fails in `next dev` (`next build` doesn't catch it). See `requestTime()` in `lib/dal/analytics.ts`.
 - **Data Access Layer (`lib/dal/`).** Pages read data only through it.
   - `sites.ts` resolves the user itself (`auth.protect()`). It returns `OwnedSite`, a branded type, and returns null for other users' sites, which pages turn into a 404.
-  - `analytics.ts` accepts only an `OwnedSite`. Its `'use cache'` readers are unexported and keyed on a data version (the latest event time plus the current hour or day), so cached stats are never stale. Live counters stay uncached.
+  - `analytics.ts` and `conversions.ts` accept only an `OwnedSite`. Conversion queries filter with the literal `sql` predicate `type <> 'pageview'` so they use the partial index `events_site_conversion_time_idx`. Its `'use cache'` readers are unexported and keyed on a data version (the latest event time plus the current hour or day), so cached stats are never stale. Live counters stay uncached.
   - Cache tags live in `lib/cache-tags.ts`. Site mutations are the Server Actions in `app/dashboard/actions.ts`. Each one re-authenticates, scopes the write with `owner_id`, and calls `updateTag`.
 - **Tracking pipeline.**
-  - `public/t.js` is the snippet. Its cache headers are set in `next.config.ts` (1 hour plus a day of stale-while-revalidate, so script changes reach sites within about a day). Keep it dependency-free, ES5-style and small.
+  - `tracker/t.js` is the snippet's source. `bun run build` (via `build:tracker`) minifies it with Bun's bundler into `public/t.js`, which is generated: never edit it by hand, and run `bun run build:tracker` after changing the source. Its cache headers are set in `next.config.ts` (1 hour plus a day of stale-while-revalidate, so script changes reach sites within about a day). Keep it dependency-free, ES5-style and small (currently about 6.6 KB gzipped).
   - `t.js` counting rules, verified in real browsers on plain HTML, Next.js 16 and SvelteKit:
     - one page view per path: `pushState`, `replaceState`, `popstate` and Back/Forward-cache restores (`pageshow`) count, while query-only and hash changes don't;
     - prerendered pages count only on activation (`document.prerendering`);
     - a per-site guard on `window.__trackzen` stops double counting when the snippet is installed twice;
     - the tracking ID comes from `data-site` or `?id=` in the script URL;
     - if `document.currentScript` is null, the script finds its own tag.
-  - It posts to the public `POST /api/collect`. That endpoint is excluded from the Clerk matcher in `proxy.ts`, uses CORS `*`, resolves the site from the tracking ID through a cached lookup, and checks the page hostname against the site's domain.
+  - `t.js` conversion rules, verified in real browsers on plain HTML, Next.js 16 and SvelteKit:
+    - before sending anything it fetches `GET /api/collect?id=` (`{p, c}`: the site's page view and conversion switches, browser-cached 5 minutes) and queues events until then; kinds that are off are never sent;
+    - CTA clicks are detected by phrase (text, `aria-label`, `title`), link scheme (`tel:`, `mailto:`, WhatsApp) and booking hosts, in a capture-phase listener on `window`, so late-rendered elements count; navigation-style links and "learn more"-type buttons are excluded; one count per CTA per page view;
+    - forms count only on success: a native submit that isn't `defaultPrevented`, or within 20 s a success message, reset, removal/hiding, a navigation, or a known form plugin's success event; error text or invalid fields cancel it; search, password, comment and cart forms are ignored; field values are never read;
+    - owners can override with `data-tz-cta`, `data-tz-ignore`, `data-tz-form` and `data-tz-section`.
+  - It posts to the public `POST /api/collect`. That endpoint is excluded from the Clerk matcher in `proxy.ts`, uses CORS `*`, resolves the site from the tracking ID through a cached lookup, and checks the page hostname against the site's domain. It also enforces the site's `track_pageviews` / `track_conversions` switches, sanitizes element fields with `lib/analytics/conversions.ts`, and drops a repeat conversion from the same visitor within 30 s.
   - Visitors are hashed with a daily salt (`lib/analytics/visitor.ts`). No cookies are set and no IPs are stored.
   - Geo data comes from Vercel headers and is empty locally.
   - `POST /api/webhooks/clerk` deletes a user's sites on `user.deleted`. It needs `CLERK_WEBHOOK_SIGNING_SECRET` and the endpoint subscribed in the Clerk Dashboard.

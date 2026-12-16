@@ -45,11 +45,11 @@ async function SiteSwitcherLoader() {
   const sites = await getMySites();
   return (
     <SiteSwitcher
-      sites={sites.map(({ id, name, domain, trackingEnabled }) => ({
+      sites={sites.map(({ id, name, domain, trackPageviews, trackConversions }) => ({
         id,
         name,
         domain,
-        trackingEnabled,
+        trackingEnabled: trackPageviews || trackConversions,
       }))}
     />
   );

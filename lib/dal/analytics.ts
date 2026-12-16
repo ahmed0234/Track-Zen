@@ -26,6 +26,8 @@ import { getDb } from "@/lib/db";
 
 // Page-view analytics for one site. Every exported reader takes an OwnedSite
 // (see lib/dal/sites.ts), so ownership is checked before any query runs.
+// Conversion reports (lib/dal/conversions.ts) share the cache keys and time
+// buckets defined here.
 //
 // Caching: aggregates are cached with a *data version* in the cache key: the
 // time of the site's latest event plus the current time bucket. A new page
@@ -34,7 +36,7 @@ import { getDb } from "@/lib/db";
 // other tabs reuse them instead of rescanning events. Reading the version is
 // one index lookup. Live counters are not cached.
 
-type StatsKey = {
+export type StatsKey = {
   siteId: string;
   timezone: string;
   range: RangeKey;
@@ -42,12 +44,13 @@ type StatsKey = {
   version: string;
 };
 
-function cacheStats(siteId: string) {
+export function cacheStats(siteId: string) {
   cacheTag(cacheTags.stats(siteId));
   cacheLife("hours");
 }
 
-// Time of the site's latest event (0 if none). Deduplicated per request.
+// Time of the site's latest event of any kind (0 if none). Deduplicated per
+// request.
 const latestEventAt = cache(async (siteId: string): Promise<number> => {
   const [row] = await getDb()
     .select({ occurredAt: events.occurredAt })
@@ -67,7 +70,10 @@ async function requestTime(): Promise<number> {
   return Date.now();
 }
 
-async function statsKey(site: OwnedSite, range: RangeKey): Promise<StatsKey> {
+export async function statsKey(
+  site: OwnedSite,
+  range: RangeKey,
+): Promise<StatsKey> {
   const { date, hour } = zonedParts(await requestTime(), site.timezone);
   const window = RANGES[range].unit === "hour" ? `${date}T${hour}` : date;
   return {
@@ -84,7 +90,11 @@ const isPageview = (siteId: string) =>
 // Start of the range and of the period before it, as SQL. Ranges start on a
 // bucket boundary (hour or day) in the site's time zone, so the first bucket
 // is complete.
-function rangeStart(range: RangeKey, timezone: string, periodsBack = 1): SQL {
+export function rangeStart(
+  range: RangeKey,
+  timezone: string,
+  periodsBack = 1,
+): SQL {
   const { unit, buckets } = RANGES[range];
   const back = buckets * periodsBack - 1;
   return unit === "hour"
@@ -124,7 +134,7 @@ function zonedParts(timestamp: number, timezone: string) {
 }
 
 // Keys matching the SQL bucket format below, oldest first, gaps included.
-function bucketKeys(range: RangeKey, timezone: string): string[] {
+export function bucketKeys(range: RangeKey, timezone: string): string[] {
   const { unit, buckets } = RANGES[range];
   const now = Date.now();
 
@@ -157,7 +167,7 @@ const dayFullLabel = new Intl.DateTimeFormat("en-US", {
   timeZone: "UTC",
 });
 
-function labelsFor(key: string) {
+export function labelsFor(key: string) {
   const [date, hour] = key.split("T");
   const day = new Date(`${date}T00:00:00Z`);
   if (hour === undefined) {
@@ -372,7 +382,8 @@ export async function getRecentPageviews(
     .limit(limit);
 }
 
-export async function hasPageviews(site: OwnedSite): Promise<boolean> {
+// Whether the site has recorded anything yet (page views or conversions).
+export async function hasEvents(site: OwnedSite): Promise<boolean> {
   return (await latestEventAt(site.id)) > 0;
 }
 
