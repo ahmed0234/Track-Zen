@@ -4,6 +4,11 @@ import { notFound } from "next/navigation";
 import { ExternalLink } from "lucide-react";
 
 import {
+  ScrollDepthCard,
+  SessionDurationCard,
+  TopPagesEngagementCard,
+} from "@/components/dashboard/engagement";
+import {
   BreakdownCard,
   ListCardSkeleton,
   RecentActivityCard,
@@ -12,17 +17,22 @@ import {
   SourcesCard,
   StatCards,
   StatCardsSkeleton,
-  TopPagesCard,
   TrafficCard,
   TrafficCardSkeleton,
   WebsitesCard,
 } from "@/components/dashboard/overview";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { RangeSelect } from "@/components/dashboard/range-select";
+import {
+  FilterNotice,
+  TrafficFilterSelect,
+  TrafficFilterSkeleton,
+} from "@/components/dashboard/traffic-filter";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { filterKey, parseFilter } from "@/lib/analytics/filter";
 import { parseRange } from "@/lib/analytics/ranges";
-import { getMySite } from "@/lib/dal/sites";
+import { getWorkspaceSite } from "@/lib/dal/sites";
 
 export const metadata: Metadata = {
   title: "Overview",
@@ -48,9 +58,13 @@ async function SiteOverview({
 }: Pick<PageProps<"/dashboard/[siteId]">, "params" | "searchParams">) {
   const { siteId } = await params;
   // Checks the session (redirects to sign-in) and ownership (404 otherwise).
-  const site = await getMySite(siteId);
+  const site = await getWorkspaceSite(siteId);
   if (!site) notFound();
-  const range = parseRange((await searchParams).range);
+  const query = await searchParams;
+  const range = parseRange(query.range);
+  // Visits from one channel and/or source (null: all traffic).
+  const filter = parseFilter(query);
+  const props = { site, range, filter };
 
   return (
     <div className="flex flex-col gap-6">
@@ -77,39 +91,57 @@ async function SiteOverview({
             )}
           </span>
         }
-        actions={<RangeSelect value={range} />}
+        actions={
+          <>
+            <Suspense key={filterKey(filter)} fallback={<TrafficFilterSkeleton />}>
+              <TrafficFilterSelect site={site} range={range} filter={filter} />
+            </Suspense>
+            <RangeSelect value={range} filter={filter} />
+          </>
+        }
       />
 
       <Suspense fallback={null}>
         <SetupNotice site={site} />
       </Suspense>
 
+      {filter && <FilterNotice filter={filter} range={range} />}
+
       <section aria-label="Key metrics" className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-        <Suspense fallback={<StatCardsSkeleton />}>
-          <StatCards site={site} range={range} />
+        <Suspense fallback={<StatCardsSkeleton count={8} />}>
+          <StatCards {...props} />
         </Suspense>
       </section>
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Suspense fallback={<TrafficCardSkeleton />}>
-          <TrafficCard site={site} range={range} />
+          <TrafficCard {...props} />
         </Suspense>
         <Suspense fallback={<ListCardSkeleton rows={4} />}>
-          <SourcesCard site={site} range={range} />
+          <SourcesCard {...props} />
         </Suspense>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        <Suspense fallback={<ListCardSkeleton />}>
-          <TopPagesCard site={site} range={range} />
+      <section aria-label="Engagement" className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <Suspense fallback={<ListCardSkeleton rows={6} />}>
+          <SessionDurationCard {...props} />
         </Suspense>
-        <Suspense fallback={<ListCardSkeleton />}>
-          <ReferrersCard site={site} range={range} />
+        <Suspense fallback={<ListCardSkeleton rows={4} />}>
+          <ScrollDepthCard {...props} />
         </Suspense>
         <Suspense fallback={<ListCardSkeleton className="md:col-span-2 xl:col-span-1" />}>
           <div className="md:col-span-2 xl:col-span-1 [&>*]:h-full">
-            <BreakdownCard site={site} range={range} />
+            <ReferrersCard {...props} />
           </div>
+        </Suspense>
+      </section>
+
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Suspense fallback={<ListCardSkeleton rows={6} className="lg:col-span-2" />}>
+          <TopPagesEngagementCard {...props} />
+        </Suspense>
+        <Suspense fallback={<ListCardSkeleton />}>
+          <BreakdownCard {...props} />
         </Suspense>
       </div>
 
@@ -136,7 +168,7 @@ function OverviewSkeleton() {
         <Skeleton className="h-10 w-40 rounded-lg" />
       </div>
       <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-        <StatCardsSkeleton />
+        <StatCardsSkeleton count={8} />
       </div>
       <div className="grid gap-4 lg:grid-cols-3">
         <TrafficCardSkeleton />

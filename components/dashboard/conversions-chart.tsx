@@ -11,19 +11,19 @@ import {
 import type { ConversionPoint } from "@/lib/dal/conversions";
 import { formatCount } from "@/lib/format";
 
-// Two series in the first two categorical slots, in order (a colorblind-
-// validated pair, see globals.css). The legend names both, so color is never
-// the only cue, and the tooltip and the table below give exact numbers.
+// Two series in the first two categorical slots (a colorblind-validated
+// pair, see globals.css). The legend names both, so color is never the only
+// cue, and the tooltip and the table below give exact numbers.
 const config = {
+  forms: { label: "Conversions (form submissions)", color: "var(--chart-2)" },
   clicks: { label: "CTA clicks", color: "var(--chart-1)" },
-  forms: { label: "Form submissions", color: "var(--chart-2)" },
 } satisfies ChartConfig;
 
 type Series = keyof typeof config;
-const SERIES: Series[] = ["clicks", "forms"];
+const SERIES: Series[] = ["forms", "clicks"];
 
-// Conversions per hour or day, stacked: the bar's height is all conversions,
-// its segments the two kinds.
+// Conversions and CTA clicks per hour or day, side by side: CTA clicks are
+// engagement, so they're never stacked onto (added to) conversions.
 export function ConversionsChart({
   series,
   totals,
@@ -54,7 +54,8 @@ export function ConversionsChart({
           <BarChart
             data={series}
             margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
-            barCategoryGap="22%"
+            barCategoryGap="18%"
+            barGap={2}
           >
             <CartesianGrid vertical={false} />
             <XAxis
@@ -83,51 +84,41 @@ export function ConversionsChart({
                 />
               }
             />
-            {/* A card-colored stroke leaves a thin gap between segments. */}
-            <Bar
-              dataKey="clicks"
-              stackId="conversions"
-              fill="var(--color-clicks)"
-              stroke="var(--card)"
-              strokeWidth={1}
-              maxBarSize={36}
-              isAnimationActive={false}
-            />
-            <Bar
-              dataKey="forms"
-              stackId="conversions"
-              fill="var(--color-forms)"
-              stroke="var(--card)"
-              strokeWidth={1}
-              radius={[4, 4, 0, 0]}
-              maxBarSize={36}
-              isAnimationActive={false}
-            />
+            {SERIES.map((key) => (
+              <Bar
+                key={key}
+                dataKey={key}
+                fill={`var(--color-${key})`}
+                radius={[3, 3, 0, 0]}
+                maxBarSize={18}
+                isAnimationActive={false}
+              />
+            ))}
           </BarChart>
         </ChartContainer>
         {empty && (
           <p className="absolute inset-0 flex items-center justify-center pb-8 text-sm text-muted-foreground">
-            No conversions in this period yet
+            No conversions or CTA clicks in this period yet
           </p>
         )}
       </div>
 
       {/* The same data as a table, for screen readers. */}
       <table className="sr-only">
-        <caption>Conversions over time</caption>
+        <caption>Conversions and CTA clicks over time</caption>
         <thead>
           <tr>
             <th scope="col">Period</th>
-            <th scope="col">{config.clicks.label}</th>
             <th scope="col">{config.forms.label}</th>
+            <th scope="col">{config.clicks.label}</th>
           </tr>
         </thead>
         <tbody>
           {series.map((point) => (
             <tr key={point.key}>
               <th scope="row">{point.fullLabel}</th>
-              <td>{point.clicks}</td>
               <td>{point.forms}</td>
+              <td>{point.clicks}</td>
             </tr>
           ))}
         </tbody>

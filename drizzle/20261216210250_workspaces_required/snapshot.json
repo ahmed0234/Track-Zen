@@ -1,0 +1,117 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "dcb6cd85-177e-4ec4-b231-42f01561c931",
+  "prevIds": [
+    "ae59b057-1142-43ca-a0cc-cefc8261f1ce"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "sites",
+        "sites_owner_domain_key"
+      ],
+      "writes": [
+        "s|idx|public.sites_owner_domain_key",
+        "n|idx|public.sites_owner_domain_key",
+        "e|idx|public.sites_owner_domain_key",
+        "n|rel|public.sites_owner_domain_key"
+      ],
+      "reads": [
+        "n|tbl|public.sites",
+        "n|sch|public",
+        "e|col|public.sites.owner_id",
+        "e|col|public.sites.domain"
+      ],
+      "sharedWrites": [
+        "e|uniqueness|public.sites.domain.owner_id"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "sites",
+        "workspace_id"
+      ],
+      "writes": [
+        "s|colprop|public.sites.workspace_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.sites",
+        "n|sch|public",
+        "n|col|public.sites.workspace_id"
+      ],
+      "sqlHash": "0d2456163edade69"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "sites",
+        "sites_workspace_domain_key"
+      ],
+      "writes": [
+        "s|idx|public.sites_workspace_domain_key",
+        "n|idx|public.sites_workspace_domain_key",
+        "e|idx|public.sites_workspace_domain_key",
+        "n|rel|public.sites_workspace_domain_key"
+      ],
+      "reads": [
+        "n|tbl|public.sites",
+        "n|sch|public",
+        "n|col|public.sites.workspace_id",
+        "n|col|public.sites.domain"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "sites",
+        "name": "sites_workspace_domain_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "domain",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"sites_owner_domain_key\"]"
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"sites\",\"workspace_id\"]",
+      "set": {
+        "notNull": true
+      }
+    }
+  ]
+}

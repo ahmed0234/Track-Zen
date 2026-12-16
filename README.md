@@ -1,14 +1,25 @@
 # TrackZen
 
 Privacy-friendly website analytics. Users register their websites, add one
-script tag, and see page views, visitors, traffic sources, top pages,
-countries and devices for each website on its own dashboard.
+script tag, and see visitors, sessions, page views, session duration, bounce
+rate, scroll depth, traffic sources (channel and exact platform), top pages,
+countries and devices for each website on its own dashboard. Every report can
+be filtered by channel or platform and date range, and the Sources page
+compares them side by side.
 
-The same script also records **conversions**: clicks on conversion CTAs (Call
-now, Book now, Get a quote, Hire me, Contact us, Schedule a consultation,
-Request a callback) and **successful** form submissions, with where on the page
-they happened. Each website can turn page views and conversions on or off
-independently. Custom events and funnels are not built yet.
+The same script records **conversions**, which are **successful form
+submissions** only, and **CTA clicks** (Call now, Book now, Get a quote, Hire
+me, Contact us, Schedule a consultation, Request a callback) as a separate
+engagement metric that never counts as a conversion. Both record where on the
+page they happened. Each website can turn page views (with engagement) and
+conversions/CTA clicks on or off independently. Custom events and funnels are
+not built yet.
+
+Websites live in **workspaces**: every user has a personal workspace, and can
+create organization workspaces (Clerk Organizations), invite people by email
+(sent through Resend) and give them a role (Owner, Admin, Member). Each
+workspace has its own websites and analytics; a switcher in the sidebar moves
+between them.
 
 Agent and contributor conventions (how code must be written in this repo) are
 in [`CLAUDE.md`](CLAUDE.md). This README covers setup, architecture, decisions
@@ -19,7 +30,8 @@ and status.
 - Next.js 16.5 App Router with Cache Components and Partial Prefetching, React 19.3, TypeScript (strict)
 - Tailwind CSS v4 and shadcn/ui (Base UI), recharts for charts
 - Neon Postgres through Drizzle ORM (1.0 rc) on a node-postgres pool
-- Clerk (`@clerk/nextjs` 7) for authentication
+- Clerk (`@clerk/nextjs` 7) for authentication, and Clerk Organizations (free plan) for team workspaces
+- Resend (HTTP API, no SDK) for invitation emails
 - Bun as the package manager
 
 ## Getting started
@@ -37,6 +49,9 @@ Environment variables live in `.env.local` (gitignored):
 | `DATABASE_URL_UNPOOLED` | Neon direct connection, used by migrations |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | Clerk |
 | `CLERK_WEBHOOK_SIGNING_SECRET` | Verifies Clerk webhooks. **Not set yet** (see [Status](#status-and-next-steps)) |
+| `RESEND_API_KEY` | Resend API key, for invitation emails |
+| `EMAIL_FROM` | Sender, e.g. `Track Zen <Tracking@ikhtiyaar.com>` (a domain verified in Resend) |
+| `APP_URL` | Optional. Public URL used in invitation links, e.g. `https://track-zen-three.vercel.app`. Without it: Vercel's production domain on production deployments, the deployment URL on previews, `http://localhost:3000` in development |
 
 `neon deploy` (Neon CLI, project linked through the gitignored `.neon` file)
 applies `neon.ts` and writes the Neon variables into `.env.local`.
@@ -52,47 +67,85 @@ bun run db:migrate                    # apply migrations
 bun run db:check                      # verify migration folder consistency
 ```
 
+## Deployment
+
+Production runs on Vercel at https://track-zen-three.vercel.app (no
+`vercel.json` needed). Set these in the Vercel project: `DATABASE_URL` (the
+**default** Neon branch, which has the migrations), `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`,
+`CLERK_SECRET_KEY`, `CLERK_WEBHOOK_SIGNING_SECRET`, `RESEND_API_KEY`,
+`EMAIL_FROM` and (recommended) `APP_URL=https://track-zen-three.vercel.app`. `DATABASE_URL_UNPOOLED`
+is only used by migrations. The build (`bun run build`) regenerates
+`public/t.js` and then runs `next build`. Migrations don't run during the
+build: apply them with `bun run db:migrate` before deploying a schema change.
+Geo data (country, region, city) only exists on Vercel.
+
 ## Architecture
 
 ```
 app/
   (marketing)/        landing page (static)
-  (auth)/             sign-in and sign-up pages (Clerk components)
-  dashboard/          sidebar app shell, onboarding, /new, [siteId] overview, conversions and settings
+  (auth)/             sign-in and sign-up pages (Clerk components), invitations/accept (where invitation links land)
+  dashboard/          sidebar app shell, onboarding, /new, members, [siteId] overview, sources, conversions and settings
   dashboard/actions.ts  Server Actions: create, update, delete a website, turn page view or conversion tracking on/off
+  dashboard/workspace-actions.ts  Server Actions: create, rename, delete, leave a workspace; invite, resend, revoke, decline; roles, removal, ownership
   api/collect/        public ingestion endpoint (POST) and per-site tracking config (GET)
-  api/webhooks/clerk/ deletes a user's websites when their Clerk account is deleted
+  api/webhooks/clerk/ deletes a personal workspace when its user is deleted, an organization's when it is deleted
   api/health/db/      database connectivity check
-lib/dal/              Data Access Layer: the only way pages read data
-lib/analytics/        ranges, channels, user-agent parsing, visitor hashing, conversion labels and sanitizers
-components/dashboard/ dashboard UI (cards, charts, forms, site switcher)
+lib/dal/              Data Access Layer: the only way pages read data (workspaces.ts resolves the active workspace and permissions; sessions.ts builds sessions in SQL)
+lib/email/            Resend sender and the invitation email
+lib/clerk.ts, lib/app-url.ts  Clerk Backend API client; the app's public URL for links
+lib/analytics/        ranges, traffic attribution (attribution.ts), traffic filter (filter.ts), user-agent parsing, visitor hashing, conversion labels and sanitizers
+components/dashboard/ dashboard UI (cards, charts, forms, site switcher; workspace/ holds the workspace switcher and members UI)
 db/schema.ts          schema source of truth; migrations in drizzle/
 tracker/t.js          source of the tracking script (edit this one)
 public/t.js           the script customers install, minified from tracker/t.js by `bun run build`
 proxy.ts              Clerk middleware (skips /api/collect)
+scripts/              one-off maintenance scripts (attribution backfill)
 ```
 
 ### Data model
 
-- **`sites`**: one row per registered website. `owner_id` is the Clerk user
-  ID (users exist only in Clerk; there is no users table). Each site has a
+- **`workspaces`**: one row per Clerk user (`kind = personal`, created on
+  first use) or Clerk organization (`kind = organization`). `clerk_id` is the
+  Clerk user or organization ID (unique); `owner_user_id` is the owner (the
+  user themselves for a personal workspace; null for an organization whose
+  owner deleted their account, whose admins then act as owners). A check
+  constraint keeps `kind`, the ID prefix and the owner consistent. Users and
+  memberships exist only in Clerk; there is no users or members table.
+- **`sites`**: one row per registered website, in one workspace
+  (`workspace_id`, deleted with it). `owner_id` now only records who added it
+  (TS name `createdBy`); access never uses it. Each site has a
   public `tracking_id` (`tz_` + 14 base62 characters), a `domain`, a reporting
   `timezone`, and two switches: `track_pageviews` and `track_conversions`
-  (both default on). A user can't add the same domain twice; different users can.
-- **`events`**: one row per page view, CTA click or form submission (`type`:
-  `pageview`, `cta_click`, `form_submit`), linked only to `site_id` (deleted
-  with the site). Every event stores path, hostname, country, region, city,
-  device, browser and OS; page views also store the external referrer host and
-  UTM source, medium and campaign. Conversions add nullable columns:
+  (both default on). A workspace can't add the same domain twice
+  (`sites_workspace_domain_key`); different workspaces can.
+- **`events`**: one row per page view, CTA click, form submission or
+  engagement report (`type`: `pageview`, `cta_click`, `form_submit`,
+  `engagement`), linked only to `site_id` (deleted with the site). Every event stores path, hostname, country, region, city,
+  device, browser and OS. Attribution columns (all nullable): `channel`
+  (`traffic_channel` enum), `source` (platform key such as `google`, `yelp`,
+  `instagram`, or an unknown referring host or `utm_source`), `click_id` (the
+  ad click ID parameter's *name*, e.g. `gclid`; never its value),
+  `referrer_host`, and `utm_source`, `utm_medium`, `utm_campaign`,
+  `utm_content`, `utm_term`. On a page view they are set only when it is an
+  **entry** (see Traffic attribution); on a conversion they hold the source it
+  is credited to. Conversions add nullable columns:
   `conversion_kind` (call, booking, consultation, quote, hire, contact,
   callback, other), `element_label` (button text or form name),
   `element_placement` (header, navigation, main, sidebar, footer, popup,
   floating), `element_section` (nearest section heading or label),
   `element_target` (link destination without query string; phone and email
   links reduced to the number or address) and `element_selector` (tag + id).
-  Indexed on `(site_id, occurred_at)`, plus a partial index on the same columns
-  `WHERE type <> 'pageview'` for the conversion reports (queries must use that
-  literal predicate to hit it). Future event kinds become new `event_type` enum
+  Engagement adds three nullable columns: `page_key` (a random ID per page
+  view, set on the page view and on its engagement reports, 8–32 characters),
+  `engaged_ms` (cumulative engaged time, 0 to 1 hour) and `scroll_depth`
+  (deepest milestone reached: 0, 25, 50, 75 or 100), all enforced by check
+  constraints. Indexed on `(site_id, occurred_at)`, plus a partial index on
+  the same columns `WHERE type in ('cta_click', 'form_submit')` for the
+  conversion and CTA reports (queries must use that literal predicate to hit
+  it), and a partial index on `(site_id, visitor_id,
+  occurred_at) WHERE type = 'pageview' and channel is not null` for looking up
+  a visitor's entries (same rule). Future event kinds become new `event_type` enum
   values plus nullable columns on this table, not new tables.
 - **`visitor_salts`**: one random salt per UTC day, used to count unique
   visitors without cookies.
@@ -103,24 +156,79 @@ proxy.ts              Clerk middleware (skips /api/collect)
    switches from `GET /api/collect?id=…` (`{"p":bool,"c":bool}`, cached by the
    browser for 5 minutes; unknown IDs get both off). Events wait in a queue
    until the answer arrives, and kinds that are off are never sent.
-2. Page views, CTA clicks and form submissions go to `POST /api/collect`
-   (text/plain beacon, so no CORS preflight; `e` is `c` for a click, `f` for a
-   form, absent for a page view).
+2. Page views, engagement reports, CTA clicks and form submissions go to
+   `POST /api/collect` (text/plain beacon, so no CORS preflight; `e` is `c`
+   for a click, `f` for a form, `g` for engagement, absent for a page view).
+   Each page view carries its page key `i`. The page load's first page view
+   carries `n: 1`, the referrer `r` and `q`, the landing URL's campaign
+   parameters (UTM tags and click IDs only); later page views of the same page
+   load carry `n: 0`. Conversions carry `r` and `q` too. An engagement report
+   carries the page key `i`, engaged milliseconds `m` and scroll milestone `d`.
 3. The endpoint resolves the website from the tracking ID (cached lookup),
    drops the hit if the website is unknown, the page's hostname doesn't match
    the website's domain (or a subdomain), the visitor is a bot, that kind of
-   tracking is off for the website, or (conversions only) the same visitor
+   tracking is off for the website (engagement follows the page view switch), or (conversions only) the same visitor
    recorded the same conversion on the same page in the last 30 seconds. It
-   sanitizes the element fields and inserts the event. Responses: `202`
+   sanitizes the element fields, attributes the event (see Traffic
+   attribution) and inserts it. Responses: `202`
    recorded, `204` ignored (reason in the `x-trackzen-ignored` header:
    `unknown-site`, `domain-mismatch`, `bot`, `pageviews-disabled`,
    `conversions-disabled`, `duplicate`), `400` malformed, `413` too large.
-4. Dashboard pages read through `lib/dal/`. `sites.ts` checks ownership and
-   returns a branded `OwnedSite`; `analytics.ts` and `conversions.ts` only
-   accept an `OwnedSite`.
+4. Dashboard pages read through `lib/dal/`. `workspaces.ts` resolves the
+   active workspace from the Clerk session and the user's role in it;
+   `sites.ts` returns only the active workspace's sites, as a branded
+   `OwnedSite`; `analytics.ts`, `engagement.ts` and
+   `conversions.ts` only accept an `OwnedSite`. Sessions are built at query
+   time by `sessions.ts` (see Sessions, engagement and filtering).
    Aggregates are cached with `'use cache'`, keyed on a data version (latest
    event time plus the current hour or day), so they are never stale. Live
    visitors, recent activity and recent conversions are not cached.
+
+### Workspaces, roles and invitations
+
+- **Workspace = Clerk's active organization.** No active organization means
+  the personal workspace. The server reads it from the signed session token
+  (`auth()`: `orgId`, `orgRole`) on every request, so URLs and forms can't
+  choose another workspace. A site outside the active workspace is a 404, even
+  for a member of its workspace, until they switch.
+- **Switcher** (sidebar): personal workspace, organizations, pending
+  invitations (Accept / Decline) and Create workspace. Switching calls Clerk's
+  `setActive`, then reloads the dashboard with a full page load: a client-side
+  navigation reused cached pages of the previous workspace.
+- **Roles.** Clerk's free plan has `org:admin` and `org:member`; TrackZen adds
+  the owner (`workspaces.owner_user_id`, shown in Clerk's organization public
+  metadata for the UI only).
+
+  | | Member | Admin | Owner |
+  |---|---|---|---|
+  | View websites and analytics | ✓ | ✓ | ✓ |
+  | Add, edit, delete websites and tracking switches | | ✓ | ✓ |
+  | Invite members, resend/revoke invitations, remove members, rename | | ✓ | ✓ |
+  | Invite admins, change roles, remove admins | | | ✓ |
+  | Transfer ownership, delete the workspace | | | ✓ |
+
+  Every rule is in `can()` (`lib/dal/workspaces.ts`) and checked by the
+  Server Action; the UI only hides what isn't allowed. Actions that manage
+  people re-read the user's role from Clerk instead of the session token
+  (which can be up to a minute old). Organizations get `admin_delete_enabled =
+  false`, so only the owner can delete one, through TrackZen. The owner can't
+  leave; they transfer ownership (the new owner becomes an admin in Clerk).
+- **Invitations.** `inviteMember` refuses existing members, an address that
+  already has a pending invitation (Resend is offered instead), more than 50
+  pending invitations, and invitations past Clerk's member limit (5 per
+  organization by default, counting pending invitations). It creates the Clerk
+  invitation with `notify: false` (no Clerk email; a Backend API option the
+  SDK's types omit), 7-day expiry and `redirect_url =
+  <APP_URL>/invitations/accept?org=<id>`, then sends TrackZen's email through
+  Resend with an idempotency key. If the email fails, the invitation is revoked.
+  Resend (at most once a minute) revokes and creates a new invitation with a
+  new link and expiry; expired invitations can be resent too.
+- **Accepting.** Clerk checks the link and sends the invitee to
+  `/invitations/accept` with a ticket: new users go to sign-up, existing users
+  to sign-in (the ticket verifies the email and creates the membership), then
+  the workspace becomes active. Signed-in users accept or decline from the
+  switcher. Clerk's browser API can't decline, so `declineInvitation` revokes
+  the invitation after checking it is one of the user's own pending ones.
 
 ## Installing the tracking script
 
@@ -148,12 +256,113 @@ pages, Next.js 16 and SvelteKit 3):
   browser cache are counted. Changes to only the query string or the hash are not.
 - Pages prerendered in the background count only when the visitor opens them.
 - Installing the snippet twice on a page doesn't double-count.
-- The first page view keeps the external referrer and UTM parameters; later
-  in-app navigations don't.
+- Only the first page view of a page load carries the referrer and campaign
+  parameters (see Traffic attribution).
+
+### Sessions, engagement and filtering
+
+Verified on 2026-12-17 in Edge (see Status). What `t.js` measures per page
+view, sent as cumulative reports tied to the page view's key, so a lost or
+repeated report never double-counts (the dashboard takes each page view's
+highest values):
+
+- **Engaged time**: time the tab is visible, paused after 5 minutes without
+  input (pointer, keys, wheel, touch, scroll) and capped at 1 hour per page
+  view. Hidden-tab time is never counted.
+- **Scroll depth**: the deepest milestone reached, 25, 50, 75 or 100% of the
+  page (100% = within 2 pixels of the end). A page that fits on screen counts
+  as read to the end; apps that scroll an inner element (a full-height
+  `overflow: auto` container) are measured on that element.
+- **When reports are sent**: when the tab is hidden, when the page is left
+  (`pagehide`), and before each single-page-app navigation's new page view.
+  A report that adds nothing new is skipped.
+
+A **session** is a visitor's run of page views with no gap over 30 minutes
+of inactivity (a page view's activity ends when its engaged time does). It
+is credited to its entry's source; a session that starts direct keeps the
+visitor's earlier non-direct source from the same day, the same rule as for
+conversions. Sessions are computed in SQL from the stored events
+(`lib/dal/sessions.ts`), so late engagement reports and history are always
+included. Because visitors are daily hashes, sessions end at UTC midnight.
+
+- **Avg. session duration**: total engaged time per session, over the
+  sessions that sent at least one engagement report (sessions from browsers
+  with the old script, or that left before any report, are left out of
+  duration and bounce rate rather than counted as 0).
+- **Bounce rate**: share of those sessions with one page view and under 10
+  seconds of engagement.
+- **Pages per session**, and **scroll depth** as the share of measured page
+  views that reached each milestone (Overview), per page in Top pages.
+
+**Filtering.** The traffic picker (Overview, Sources, Conversions) and every
+channel/source row link set `?channel=` and/or `?source=` in the URL, kept
+when the date range changes. Page-view reports then show only page views from
+sessions credited to that channel/platform; conversions and CTA clicks use
+the source each was credited to. A platform alone (e.g. Google) covers all of
+its channels; "Unknown" shows conversions with no credited source. Live
+visitors and Recent activity are never filtered. The **Sources** page
+compares every channel and platform: visitors, sessions, change against the
+previous period, pages per session, average duration, bounce rate, CTA
+clicks, conversions and conversion rate. Date ranges are the presets (24
+hours, 7, 30, 90 days); custom ranges aren't built.
+
+### Traffic attribution
+
+Every visit's entry is classified as a **channel** (Direct, Organic search,
+Paid search, Organic social, Paid social, Email, Business listings, AI
+assistants, Referral, Other campaigns) and a specific **source** (Google Ads,
+Google Search, Google Business Profile, Yelp, Instagram, Facebook, X,
+LinkedIn, TikTok, YouTube, Bing, ChatGPT, a referring site…). The rules live
+in `lib/analytics/attribution.ts`, in this order:
+
+1. **UTM tags** (`utm_source` names the platform, `utm_medium` the channel;
+   `cpc`/`paid…` mediums are paid, `social`, `email`, `local` are what they
+   say). Unknown sources keep their own name, under Other campaigns, or the
+   channel the medium names.
+2. **Ad click IDs**: `gclid`, `gbraid`, `wbraid`, `dclid` = Google Ads;
+   `msclkid` = Microsoft Ads; `ttclid`, `li_fat_id`, `twclid`, `sccid`,
+   `epik` = paid social on TikTok, LinkedIn, X, Snapchat, Pinterest.
+3. **Referrer host**: search engines, social networks, Yelp and other
+   directories, AI assistants, webmail; anything else external is a Referral.
+4. `fbclid` alone = "Facebook or Instagram" (organic social: Meta adds it to
+   every outbound link, so it doesn't prove an ad); `igshid` = Instagram.
+5. Nothing at all on the page load = Direct.
+
+Referrers from the site's own domain or subdomains are internal. A page view
+is an **entry** when it starts a page load from outside: a multi-page site's
+next page (internal referrer) and SPA navigations are not entries.
+
+A **conversion** is credited, when it's recorded, to the page load's own
+source if it has one, otherwise to the visitor's latest non-direct entry that
+day (a later direct revisit doesn't override Instagram), otherwise Direct if
+the page load came from nowhere, otherwise **Unknown**. "Visitor" is the
+daily hash, so attribution doesn't span days or devices. Nothing is guessed:
+Google Business Profile, for example, is only recognized from a tagged link,
+because Google sends it as an ordinary Google search.
+
+**Limits.** Instagram, TikTok, LinkedIn and email apps often open links
+without a referrer, so untagged visits from them look direct. Google hides
+search terms. The Settings page's **Tracking links** card builds tagged links
+per platform (Instagram bio and stories, Facebook, X, LinkedIn, TikTok,
+YouTube, Google Business Profile, Yelp, email, custom) and gives the URL
+parameter templates for Meta, TikTok and LinkedIn ads; Google and Microsoft
+Ads need only auto-tagging. The script reads the campaign parameters from the
+page's original URL (Navigation Timing), so sites that remove them from the
+address bar early are still attributed.
+
+Events recorded before attribution existed were filled in once with
+`bun run db:backfill-attribution` (`--dry-run` to preview): the first page
+view of each visitor-day, and those with a stored referrer or UTM tags, became
+entries, and conversions took the latest entry before them. Click IDs weren't
+stored before, so old ad clicks are classified from referrer and UTM only. It
+only touches rows whose `channel` is null, so it is safe to run again.
 
 ### CTA clicks and form submissions
 
-No extra setup: the same snippet detects them. Verified on 2026-12-16 with a
+No extra setup: the same snippet detects them. **Only successful form
+submissions are conversions.** CTA clicks are shown beside them as an
+engagement metric (their own KPI, chart series, cards and columns) and are
+never added to conversion counts or the conversion rate. Verified on 2026-12-16 with a
 65-case browser test on plain HTML, real Next.js 16 (Server Actions,
 `useActionState`, `next/link`, toast portals) and SvelteKit (`use:enhance`
 with `fail()` and success) apps, and end to end through the real app.
@@ -184,8 +393,9 @@ only feedback is clearing the fields counts as a success; full-page form posts
 count when they are sent, so a server-side rejection isn't seen; forms inside
 cross-origin iframes (other than HubSpot and Calendly) aren't seen; the
 Calendly and HubSpot message paths and Ninja Forms weren't tested on live
-embeds. Conversion rate is converting visitors divided by page-view visitors,
-both from daily visitor hashes, so it is approximate over several days.
+embeds. Conversion rate is visitors who submitted a form divided by
+page-view visitors, both from daily visitor hashes, so it is approximate over
+several days.
 
 Known limits: WordPress "delay JavaScript" optimizations (WP Rocket, LiteSpeed,
 Perfmatters, FlyingPress) must exclude the script or visitors who leave without
@@ -193,7 +403,13 @@ interacting aren't counted; Cloudflare Rocket Loader can be bypassed with
 `data-cfasync="false"`; sites with a Content Security Policy must allow the
 TrackZen origin in `script-src` and `connect-src` (Next.js with nonces: use
 `next/script` with the `nonce` prop); hash-based routers (`/#/page`) count as
-one page; local and preview domains are ignored by the domain check.
+one page; local and preview domains are ignored by the domain check, and so
+are Vercel deployment URLs (`<project>-<hash>.vercel.app`) unless they are a
+subdomain of the registered domain. Ad blockers, including Brave's built-in
+Shields, block the script's requests, so those visitors aren't counted. When
+"no data arrives", check the browser's Network tab for `collect` first: a
+blocked request means an ad blocker; a `204` response names the reason in its
+`x-trackzen-ignored` header.
 
 ## Decisions
 
@@ -219,21 +435,104 @@ one page; local and preview domains are ignored by the domain check.
   following the data-model rule. They count only what the visitor clearly
   did: one count per CTA per page view, and forms only on visible success.
   The server also drops a repeat of the same conversion within 30 seconds.
-- **`t.js` grew from 1.5 KB to 6.6 KB gzipped** (16 KB minified) for click and
-  form detection, still without dependencies. The readable source is
+- **`t.js` grew from 1.5 KB to 7.8 KB gzipped** for click and form
+  detection, attribution and engagement, still without dependencies. The readable source is
   `tracker/t.js`; `bun run build` minifies it with Bun's bundler.
-- **Dashboard scope:** Overview and Conversions pages. The Funnels and
+- **Dashboard scope:** Overview, Sources and Conversions pages. The Funnels and
   Realtime sections from the design mock were left out until those features exist.
+- **Country flags** next to visitor locations come from the stored ISO country
+  code: two regional indicator letters make the flag emoji, and only the 258
+  codes that have a flag get one (missing, invalid or old codes show none).
+  Windows can't draw flag emoji, so a self-hosted flag-only font is used
+  everywhere: `assets/fonts/twemoji-country-flags.woff2` (78 KB, not
+  preloaded, downloaded only when a flag is on screen). Flag artwork:
+  [Twemoji](https://github.com/twitter/twemoji), CC-BY 4.0, via
+  [country-flag-emoji-polyfill](https://github.com/talkjs/country-flag-emoji-polyfill)
+  (MIT); license in `assets/fonts/twemoji-country-flags.LICENSE.md`.
+- **Attribution is computed at ingestion and stored on each event**, not
+  joined at query time: reports stay simple, and a conversion keeps the source
+  it was credited to. Entries are marked by the script (`n`), because only the
+  browser knows whether a page view started a page load. Sessions are the
+  cookie-free visitor-day; last non-direct touch within it wins.
+  `lib/analytics/channels.ts` (referrer-only grouping) was replaced by
+  `attribution.ts`.
+- **Conversions are form submissions only** (2026-12-17). CTA clicks stay
+  `cta_click` events and are reported separately as engagement. No data
+  changed: old CTA clicks simply stopped counting as conversions.
+- **Engagement is a new `engagement` event, cumulative per page view**
+  (`page_key`), not an update of the page view row: ingestion stays
+  insert-only, reports can repeat or arrive out of order safely, and the
+  dashboard takes the highest value per page view.
+- **Sessions are computed at query time** (30 minutes of inactivity), not
+  stored: no session table to keep consistent, late engagement reports are
+  included, and the rule can change without migrating data. The cost is a
+  heavier query, cached like every other report; rollups are the fallback if
+  sites grow large.
+- **Filters apply to sessions, not single page views**: picking Instagram
+  shows every page of Instagram visits, not only their landing pages.
+- **Teams use Clerk Organizations on the free plan** (2026-12-17). Clerk
+  already holds identities, memberships, signed invitation links and the
+  active organization in the session; copying memberships into Postgres would
+  only add a second source of truth. Custom roles (a real Owner or Viewer
+  role) need a paid Clerk add-on, so the owner is TrackZen's own column.
+- **Workspaces are a table, not an ID in `sites.owner_id`**: a foreign key
+  with `on delete cascade` from workspace to sites to events, and a place for
+  the owner. Existing websites moved into their owner's personal workspace
+  (migration `workspaces_backfill`).
+- **Invitation emails are TrackZen's own** (Resend over `fetch`, no SDK):
+  `notify: false` stops Clerk's email, and the link is Clerk's signed
+  invitation URL, so Clerk still enforces expiry, single use and the email
+  address.
 - **Design system:** purple/indigo tokens in `app/globals.css`, contrast-checked
   in light and dark mode; chart colors are a colorblind-validated order.
 
 ## Status and next steps
 
-_Status as of 2026-12-16._
+_Status as of 2026-12-17._
+
+- **Team workspaces** (2026-12-17): migrations `20261216210233_workspaces`,
+  `20261216210240_workspaces_backfill` and `20261216210250_workspaces_required`
+  (applied to production on 2026-12-17: its one website moved into its owner's
+  personal workspace; **the code is not deployed yet**). Personal
+  and organization workspaces, switcher, Members page, roles, invitations by
+  email (Resend), accept/decline, resend/revoke, ownership transfer, leave and
+  delete. Verified with `next dev` in Edge against the Clerk development
+  instance: workspace creation and switching, a real invitation email through
+  Resend (one, to Resend's test inbox), duplicate refused, invitation link for
+  an existing user (signs in, joins, opens the workspace's website), member
+  restrictions in the UI and on Server Actions called directly (refused, data
+  unchanged), 404s for websites outside the active workspace, decline from the
+  switcher, members list, the personal workspace's analytics unchanged, no
+  browser or server errors; type-check, lint and production build. Not tested:
+  the sign-up path of an invitation link (Clerk's bot protection blocks
+  automated sign-ups), role changes, transfer, leave, delete and expiry.
 
 Done and verified (type-check, lint on app code, production build, and an
 end-to-end browser test of 34 checks covering sign-up, site creation, ingestion,
 dashboard numbers, website isolation, settings, deletion and the Clerk webhook):
+
+- **Scroll depth, session duration, forms-only conversions and source
+  filtering** (2026-12-17): migration `20261216184515_engagement` (new
+  `engagement` event type, `page_key`/`engaged_ms`/`scroll_depth` columns with
+  check constraints, conversion index now `events_site_action_time_idx`).
+  **It is already applied to the production (default) Neon branch**: it was
+  meant for a test branch, but drizzle-kit read `.env.local`. It is additive
+  and the deployed code works with it; the old code's conversion queries just
+  lose their partial index until this code is deployed. Engagement tracking in
+  `t.js`; sessions, duration, bounce rate, pages per session and scroll depth
+  on Overview; Top pages with time and 75% scroll; Sources page; traffic
+  filter on Overview, Sources and Conversions; Conversions page reworked so
+  only forms are conversions. Verified on a Neon test branch with `next dev`
+  in Edge: 9 scripted visitors (Instagram UTM multi-page, Google Ads gclid
+  with a CTA click and a form, Google search SPA, Yelp bounce, direct reader
+  scrolling to the end, hidden tab (emulated: automated browsers never hide
+  pages), idle cutoff, inner-scroll app layout, mobile page that fits on
+  screen), events checked in the database, then 30 dashboard checks (all KPIs,
+  scroll shares, filters by link, picker and URL, range change keeping the
+  filter, Conversions and Sources pages, light/dark/mobile) and backdated
+  sessions checking the 30-minute rule and carried-forward source. No browser
+  errors. Not re-run this time: the 65-case conversion-detection suite and the
+  Next.js/SvelteKit framework runs (detection code wasn't changed).
 
 - **CTA click and form submission tracking** (2026-12-16): schema migration
   `20261216130901_conversions` applied to the default Neon branch; detection
@@ -247,42 +546,79 @@ dashboard numbers, website isolation, settings, deletion and the Clerk webhook):
   and `next dev` (real Clerk sign-up, real database, the script on a separate
   customer site, switches, dashboard numbers, ownership, delete cascade,
   light/dark/mobile screenshots).
+- **Traffic attribution** (2026-12-16): migration `20261216161111_attribution`
+  applied to the default Neon branch (shared with production; additive) and
+  existing events backfilled; channel and source detection for entries and
+  conversions; Overview Traffic sources (by channel), Top sources (sources,
+  campaigns, referrers) and per-row sources in Recent activity; Conversions
+  By source and Campaigns cards and a Source column; Tracking links generator
+  in Settings. Verified with 45 classifier cases, a 34-check end-to-end
+  browser test on `next dev` (UTM links, Google Ads gclid, Google/Instagram/
+  Yelp/ChatGPT/blog referrers, a site that strips UTM from its URL, multi-page
+  and SPA navigation, last non-direct touch, old-script payloads, edge cases,
+  dashboard and generator), and the existing suites again (65 `t.js` cases,
+  56 conversion end-to-end checks).
+- **Country flags** beside visitor locations in Recent activity, Audience →
+  Countries and Recent conversions (2026-12-16). Verified in Edge on Windows
+  (flags drawn by the font, not as letters) in light and dark mode and on
+  mobile; invalid and unknown codes show no flag.
+- **Deployed to Vercel** (2026-12-16). Page views and a CTA click from a
+  separate Next.js test site (https://greenridge-roofing.vercel.app) were
+  recorded in production under the right website. That site still holds 3
+  test events (Edge on Windows, 15:31 to 15:34 UTC).
 - Multi-site page-view tracking with per-site tracking ID and snippet
-- Dashboard: KPI cards, traffic chart (24h to 90d), sources, top pages,
-  referrers, countries/devices/browsers/OS, recent activity, website switcher
+- Dashboard: KPI cards, traffic chart (24h to 90d), traffic sources, top pages,
+  top sources, countries/devices/browsers/OS, recent activity, website switcher
 - Landing, auth and dashboard UI in light and dark mode, responsive
 - `t.js` platform compatibility fixes (prerendering, `replaceState`, Back/Forward
   cache, duplicate installs, query-only changes, module and URL-only installs)
 
 Open tasks, roughly in priority order:
 
-1. **Commit the work.** Everything since commit `ec3810d` is uncommitted.
-2. **Clerk webhook:** set `CLERK_WEBHOOK_SIGNING_SECRET` and subscribe
-   `/api/webhooks/clerk` to `user.deleted` in the Clerk Dashboard. Until then
-   the endpoint rejects every request and deleted accounts keep their data.
-3. **Per-platform install instructions** on the Settings page (tabs for HTML,
+1. **Deploy team workspaces now:** add `RESEND_API_KEY`, `EMAIL_FROM` and
+   `APP_URL` in Vercel, then deploy. The migrations are already on production,
+   so until this deploy the live site can't add websites (the new
+   `workspace_id` column is required); viewing and tracking still work.
+   In the Clerk Dashboard: subscribe the webhook to `organization.deleted`
+   (with `user.deleted`), optionally raise the member limit from 5 to 20
+   (free), and when moving to a production Clerk instance, enable
+   Organizations there with **Membership optional** (personal workspaces need it).
+2. **Deploy the engagement work** (its migration is already on production).
+   Until visitors' browsers refresh `t.js` (up to a day), their visits have no
+   engagement data and are left out of duration, bounce and scroll numbers.
+   Then **run `bun run db:backfill-attribution` once more** to fill events the old production code records in the meantime.
+   Visitors' browsers cache the old `t.js` for up to a day; until they refresh,
+   their page views on multi-page sites can't be marked as entries and their
+   conversions are credited from the visitor's entries only.
+3. **Clerk production instance:** production still uses development keys
+   (`pk_test_…`). A production instance needs a custom domain added in both
+   Clerk and Vercel.
+4. **Clerk webhook:** confirm `CLERK_WEBHOOK_SIGNING_SECRET` is set in Vercel
+   and `/api/webhooks/clerk` is subscribed to `user.deleted` in the Clerk
+   Dashboard. Until then the endpoint rejects every request and deleted
+   accounts keep their data. (The webhook only cleans up; users are not synced.)
+5. **Per-platform install instructions** on the Settings page (tabs for HTML,
    WordPress, Next.js, SvelteKit, tag managers, with the limits above). Proposed, not started.
-4. **Automated tests.** There is no test runner. The end-to-end, `t.js`
+6. **Automated tests.** There is no test runner. The end-to-end, `t.js`
    compatibility and conversion-detection checks so far were ad hoc scripts
    outside the repo; the conversion cases (65 CTA/form scenarios) are the first
    candidates to bring in.
-5. **Test conversion detection on live third-party forms:** WordPress with
+7. **Test conversion detection on live third-party forms:** WordPress with
    Contact Form 7, WPForms, Gravity Forms, Elementor and Ninja Forms, and real
    HubSpot and Calendly embeds. These were tested with simulated plugin events
    only.
-6. **Rate limiting** on `/api/collect`.
-7. **Data retention policy** for `events`.
-8. **Production deployment:** Vercel (geo data only exists there), a Clerk
-   production instance (currently development keys), and confirm which Neon
-   branch production uses (the migrations were applied to the default branch).
-9. **Confirm the page-view rule:** one view per path (query-only changes not
+8. **Rate limiting** on `/api/collect`.
+9. **Data retention policy** for `events`.
+10. **Confirm the page-view rule:** one view per path (query-only changes not
    counted) was chosen during the compatibility work; revisit if a customer
    site routes by query string.
-10. Smaller items: the logo is crimson and clashes with the palette; optionally
+11. Smaller items: the logo is crimson and clashes with the palette; optionally
    exclude logged-in WordPress admins; in `next dev` only, the Settings page
    sometimes flashes back to its loading skeleton right after loading (not seen
    in production builds, cause unknown).
-11. **Later:** custom events and funnels; per-CTA goals and conversion values; table partitioning
+12. **Custom date ranges** and comparing two arbitrary periods (only presets
+   and "vs previous period" exist).
+13. **Later:** custom events and funnels; per-CTA goals and conversion values; table partitioning
     or rollups when `events` grows; Google Tag Manager-specific testing.
 
 The remaining lint errors (17) are in vendored or generated code

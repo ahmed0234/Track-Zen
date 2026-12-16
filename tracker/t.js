@@ -1,4 +1,4 @@
-/*! TrackZen tracker: page views, CTA clicks and form submissions. No cookies, no local storage. */
+/*! TrackZen tracker: page views, engagement, CTA clicks and form submissions. No cookies, no local storage. */
 // Source of public/t.js, which `bun run build:tracker` minifies from this
 // file (`bun run build` does it too). Edit this file, not public/t.js.
 // ES5 style on purpose (it runs on customers' sites): `catch (e)` bindings
@@ -32,7 +32,26 @@
   loaded[site] = true;
 
   var endpoint = new URL("/api/collect", src).href;
+  // Where this page load came from, for traffic attribution: the referrer,
+  // and the landing URL's campaign parameters (UTM tags and ad click IDs).
   var referrer = document.referrer || null;
+  var CAMPAIGN = /^(utm_(source|medium|campaign|content|term)|gclid|gbraid|wbraid|dclid|fbclid|msclkid|ttclid|li_fat_id|twclid|sccid|epik|igshid|igsh)$/i;
+  var landing = (function () {
+    var parts = [];
+    try {
+      // The address the page was loaded from: still has the parameters when
+      // a script on the site has already removed them from the address bar.
+      var nav = performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
+      var from = nav && nav.name && nav.name.indexOf(location.origin) === 0 ? nav.name : location.href;
+      new URL(from).searchParams.forEach(function (value, name) {
+        if (CAMPAIGN.test(name)) parts.push(encodeURIComponent(name) + "=" + encodeURIComponent(value.slice(0, 200)));
+      });
+    } catch (e) {}
+    return parts.join("&").slice(0, 1000);
+  })();
+  // The first page view of a page load is the visit's entry; later in-app
+  // navigations aren't.
+  var entry = true;
   var lastPath = null;
   // What the site collects ({ p: page views, c: conversions }), from the
   // server. Nothing is sent until it's known; events wait in `queue`.
@@ -40,6 +59,11 @@
   var queue = [];
   // Conversions already sent for the current page view (deduplication).
   var sent = {};
+  // The current page view: a random key made here, in memory only, that ties
+  // its engagement reports to it (null until a page view has been sent), and
+  // its URL (the address bar moves on before a single-page app's report).
+  var pageKey = null;
+  var pageUrl = null;
 
   function post(data) {
     data.t = site;
@@ -71,14 +95,182 @@
     if (document.prerendering || !config) return;
     if (location.pathname === lastPath) return;
     lastPath = location.pathname;
+    // The previous page view of a single-page app ends here. Its scroll depth
+    // isn't measured again: the page on screen is already the next one.
+    leave(false);
     // A new page view: its conversions are counted afresh.
     sent = {};
     formNavigated();
     if (!config.p) return;
-    post({ r: referrer });
-    // The first page view carries the external referrer; later in-app
-    // navigations don't.
-    referrer = null;
+    pageKey = newKey();
+    pageUrl = location.href;
+    // n: 1 marks the entry, which carries the referrer and the landing
+    // parameters captured at load (the site may have removed them from the
+    // URL by now).
+    post(entry ? { r: referrer, n: 1, q: landing, i: pageKey } : { n: 0, i: pageKey });
+    startEngagement(entry);
+    entry = false;
+  }
+
+  function newKey() {
+    var key = "";
+    while (key.length < 16) key += Math.random().toString(36).slice(2);
+    return key.slice(0, 16);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Engagement: how long each page view is in use, and how far down it's
+  // scrolled. Reported when the visitor hides or leaves the page, or moves on
+  // to another page of a single-page app; a page shown again and hidden again
+  // is reported again. Every report carries the page view's totals so far, so
+  // the server keeps the largest per page view and a repeated or lost report
+  // can't skew the numbers.
+
+  // Input pauses the clock after this long without any (a tab left open).
+  var IDLE = 300000;
+  var MAX_ENGAGED = 3600000;
+  var engaged = 0; // ms counted in closed intervals
+  var since = 0; // start of the open interval, 0 while paused
+  var lastInput = 0;
+  var depth = 0; // deepest milestone reached: 0, 25, 50, 75, 100
+  // The page fit on screen when last measured, so all of it was seen.
+  var fits = false;
+  // A large inner element scrolls instead of the document (app-like layouts).
+  var inner = false;
+  // What the last report said, to skip one with nothing new.
+  var reportedMs = -1;
+  var reportedDepth = -1;
+  var measureTimer = 0;
+
+  function clock() {
+    return window.performance && performance.now ? performance.now() : new Date().getTime();
+  }
+
+  function shown() {
+    return document.visibilityState !== "hidden";
+  }
+
+  // Closes the open interval, at the moment input stopped if it went idle.
+  function pause() {
+    if (!since) return;
+    var end = Math.min(clock(), lastInput + IDLE);
+    if (end > since) engaged += end - since;
+    since = 0;
+  }
+
+  function resume() {
+    if (since || !pageKey || !shown()) return;
+    since = lastInput = clock();
+  }
+
+  function onInput() {
+    if (!pageKey) return;
+    var now = clock();
+    // Back from idle: the time in between isn't counted.
+    if (since && now - lastInput > IDLE) {
+      pause();
+      since = now;
+    } else if (!since && shown()) {
+      since = now;
+    }
+    lastInput = now;
+  }
+
+  function engagedSoFar() {
+    var open = since ? Math.max(0, Math.min(clock(), lastInput + IDLE) - since) : 0;
+    return Math.min(Math.round(engaged + open), MAX_ENGAGED);
+  }
+
+  function milestone(seen, height) {
+    // Within 2 px of the end (rounding, mobile toolbars) is the end.
+    if (seen >= height - 2) return 100;
+    var ratio = seen / height;
+    return ratio >= 0.75 ? 75 : ratio >= 0.5 ? 50 : ratio >= 0.25 ? 25 : 0;
+  }
+
+  function reach(value) {
+    if (value > depth) depth = value;
+  }
+
+  // A large element that scrolls its content (app-like layouts where the
+  // document itself doesn't scroll). Small scroll areas such as menus and
+  // carousels don't count.
+  function scroller(el) {
+    return !!(el && el.nodeType === 1 && el.clientHeight >= (window.innerHeight || 0) * 0.7 &&
+      el.scrollHeight > el.clientHeight + 2 && /auto|scroll|overlay/.test(window.getComputedStyle(el).overflowY));
+  }
+
+  function measureInner(el) {
+    inner = true;
+    reach(milestone(el.scrollTop + el.clientHeight, el.scrollHeight));
+  }
+
+  // How much of the document has been on screen.
+  function measure() {
+    if (!pageKey) return;
+    var doc = document.documentElement;
+    var body = document.body;
+    var height = Math.max(doc.scrollHeight, body ? body.scrollHeight : 0);
+    var view = window.innerHeight || doc.clientHeight;
+    if (!height || !view) return;
+    fits = height <= view + 2;
+    if (!fits) return reach(milestone((window.pageYOffset || doc.scrollTop || 0) + view, height));
+    // The document fits: the content may scroll inside an element instead.
+    var el = document.elementFromPoint && document.elementFromPoint((window.innerWidth || 0) / 2, view / 2);
+    for (; el && el !== body && el !== doc; el = el.parentElement) {
+      if (scroller(el)) return measureInner(el);
+    }
+  }
+
+  var scrollQueued = false;
+
+  function onScroll(event) {
+    onInput();
+    if (pageKey && scroller(event.target)) measureInner(event.target);
+    if (scrollQueued) return;
+    scrollQueued = true;
+    (window.requestAnimationFrame || setTimeout)(function () {
+      scrollQueued = false;
+      measure();
+    });
+  }
+
+  // `first`: the page load's first page view. The visitor may already have
+  // scrolled while the site's settings loaded, so where they are counts now.
+  // After a single-page app's navigation the scroll position may still be
+  // the previous screen's, so that waits for the timer.
+  function startEngagement(first) {
+    engaged = since = depth = 0;
+    fits = inner = false;
+    reportedMs = reportedDepth = -1;
+    resume();
+    if (first) measure();
+    // A page that fits on screen is never scrolled; measure it once it has
+    // rendered.
+    clearTimeout(measureTimer);
+    measureTimer = setTimeout(measure, 1500);
+  }
+
+  // Reports the current page view's engagement. `remeasure`: the page on
+  // screen is still this page view's (hidden or left, not replaced).
+  function report(remeasure) {
+    if (!pageKey || !config || !config.p) return;
+    if (remeasure) measure();
+    var ms = engagedSoFar();
+    var reached = fits && !inner ? 100 : depth;
+    // Nothing new since the last report (a pagehide right after hiding).
+    if (reportedMs >= 0 && reached === reportedDepth && ms - reportedMs < 1000) return;
+    reportedMs = ms;
+    reportedDepth = reached;
+    post({ e: "g", i: pageKey, m: ms, d: reached, u: pageUrl });
+  }
+
+  // The current page view ends (navigation, page restored from the cache).
+  function leave(remeasure) {
+    pause();
+    report(remeasure);
+    clearTimeout(measureTimer);
+    pageKey = null;
   }
 
   // ---------------------------------------------------------------------------
@@ -287,6 +479,10 @@
     var key = [data.e, data.k, data.n, data.l].join("|");
     if (sent[key]) return;
     sent[key] = true;
+    // The page load's origin, so the server can attribute the conversion
+    // even when page views aren't collected or the URL has changed since.
+    data.r = referrer;
+    data.q = landing;
     if (!config) queue.push(data);
     else if (config.c) post(data);
   }
@@ -703,6 +899,33 @@
     stopWatching();
     lastPath = null;
     track();
+  });
+
+  // Engagement. A hidden page may never be shown again (mobile browsers
+  // discard background tabs without further events), so it reports at once.
+  document.addEventListener("visibilitychange", function () {
+    if (shown()) {
+      resume();
+    } else {
+      pause();
+      report(true);
+    }
+  });
+  window.addEventListener("pagehide", function () {
+    // The page view ends; if the page comes back from the Back/Forward
+    // cache, that's a new page view.
+    leave(true);
+  });
+  // Capture phase: scrolling inside elements doesn't bubble.
+  document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"].forEach(function (name) {
+    window.addEventListener(name, onInput, { capture: true, passive: true });
+  });
+  window.addEventListener("resize", function () {
+    measure();
+  });
+  window.addEventListener("load", function () {
+    measure();
   });
 
   // Delegated on window, in the capture phase: elements rendered later

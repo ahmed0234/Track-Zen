@@ -7,6 +7,7 @@ import { DeleteSiteButton } from "@/components/dashboard/delete-site-button";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { SiteForm } from "@/components/dashboard/site-form";
 import { TrackingSnippet } from "@/components/dashboard/tracking-snippet";
+import { TrackingLinks } from "@/components/dashboard/tracking-links";
 import { TrackingControls } from "@/components/dashboard/tracking-controls";
 import {
   Card,
@@ -16,7 +17,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { getMySite } from "@/lib/dal/sites";
+import { getWorkspaceSite } from "@/lib/dal/sites";
+import { can, getActiveWorkspace } from "@/lib/dal/workspaces";
 import { getAppOrigin, trackingSnippet } from "@/lib/snippet";
 
 export const metadata: Metadata = {
@@ -37,8 +39,10 @@ async function SiteSettings({
   params,
 }: Pick<PageProps<"/dashboard/[siteId]/settings">, "params">) {
   const { siteId } = await params;
-  const site = await getMySite(siteId);
+  const [site, workspace] = await Promise.all([getWorkspaceSite(siteId), getActiveWorkspace()]);
   if (!site) notFound();
+  // Members see the settings read-only; the actions check the same rule.
+  const canManage = can(workspace, "sites:manage");
   const snippet = trackingSnippet(await getAppOrigin(), site.trackingId);
 
   return (
@@ -88,27 +92,42 @@ async function SiteSettings({
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <TrackingControls
-                siteId={site.id}
-                pageviews={site.trackPageviews}
-                conversions={site.trackConversions}
-              />
+              {canManage ? (
+                <TrackingControls
+                  siteId={site.id}
+                  pageviews={site.trackPageviews}
+                  conversions={site.trackConversions}
+                />
+              ) : (
+                <dl className="grid gap-3 text-sm sm:grid-cols-2">
+                  <ReadOnlyValue
+                    label="Page views and engagement"
+                    value={site.trackPageviews ? "On" : "Off"}
+                  />
+                  <ReadOnlyValue
+                    label="CTA clicks and form submissions"
+                    value={site.trackConversions ? "On" : "Off"}
+                  />
+                </dl>
+              )}
             </CardContent>
           </Card>
 
-          <Card className="ring-destructive/25">
-            <CardHeader>
-              <CardTitle className="text-lg font-semibold text-destructive">
-                Danger zone
-              </CardTitle>
-              <CardDescription>
-                Delete this website and all of its analytics data permanently.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <DeleteSiteButton siteId={site.id} domain={site.domain} />
-            </CardContent>
-          </Card>
+          {canManage && (
+            <Card className="ring-destructive/25">
+              <CardHeader>
+                <CardTitle className="text-lg font-semibold text-destructive">
+                  Danger zone
+                </CardTitle>
+                <CardDescription>
+                  Delete this website and all of its analytics data permanently.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <DeleteSiteButton siteId={site.id} domain={site.domain} />
+              </CardContent>
+            </Card>
+          )}
         </div>
 
         <div className="flex flex-col gap-6">
@@ -118,18 +137,56 @@ async function SiteSettings({
               <CardDescription>The website&apos;s name and domain.</CardDescription>
             </CardHeader>
             <CardContent>
-              <SiteForm
-                action={updateSite.bind(null, site.id)}
-                defaultValues={{ name: site.name, domain: site.domain }}
-                submitLabel="Save changes"
-                pendingLabel="Saving…"
-              />
+              {canManage ? (
+                <SiteForm
+                  action={updateSite.bind(null, site.id)}
+                  defaultValues={{ name: site.name, domain: site.domain }}
+                  submitLabel="Save changes"
+                  pendingLabel="Saving…"
+                />
+              ) : (
+                <div className="flex flex-col gap-3">
+                  <dl className="grid gap-3 text-sm sm:grid-cols-2">
+                    <ReadOnlyValue label="Name" value={site.name} />
+                    <ReadOnlyValue label="Domain" value={site.domain} />
+                  </dl>
+                  <p className="text-sm text-muted-foreground">
+                    Only the workspace&apos;s owner and admins can change these
+                    settings.
+                  </p>
+                </div>
+              )}
             </CardContent>
           </Card>
 
           <DetectionCard />
         </div>
+
+        <Card className="xl:col-span-2">
+          <CardHeader>
+            <CardTitle className="text-lg font-semibold">Tracking links</CardTitle>
+            <CardDescription>
+              Visits are attributed automatically from ad click IDs and the
+              referring site (Google, Facebook, Yelp…). Some apps, including
+              Instagram, TikTok and email apps, hide where visitors came from.
+              Use a tagged link there so those visits and their conversions are
+              credited to the right place instead of looking direct.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <TrackingLinks domain={site.domain} />
+          </CardContent>
+        </Card>
       </div>
+    </div>
+  );
+}
+
+function ReadOnlyValue({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-lg bg-muted/50 px-3 py-2.5">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="mt-0.5 font-medium">{value}</dd>
     </div>
   );
 }

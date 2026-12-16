@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { Code2, Globe, LineChart } from "lucide-react";
+import Link from "next/link";
+import { Code2, Globe, LineChart, Lock } from "lucide-react";
 
 import { createSite } from "@/app/dashboard/actions";
 import { PageHeader } from "@/components/dashboard/page-header";
@@ -11,7 +12,16 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { requireUserId } from "@/lib/dal/sites";
+import { Button } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { can, getActiveWorkspace, getWorkspaceName } from "@/lib/dal/workspaces";
 
 export const metadata: Metadata = {
   title: "Add website",
@@ -24,13 +34,43 @@ const steps = [
 ];
 
 export default async function NewSitePage() {
-  await requireUserId();
+  const workspace = await getActiveWorkspace();
+  const workspaceName = await getWorkspaceName(workspace);
+
+  if (!can(workspace, "sites:manage")) {
+    return (
+      <Empty className="my-auto rounded-3xl border bg-card/60 py-16 shadow-card backdrop-blur-sm">
+        <EmptyHeader>
+          <EmptyMedia className="mb-3 flex size-14 items-center justify-center rounded-2xl bg-secondary text-secondary-foreground">
+            <Lock className="size-7" />
+          </EmptyMedia>
+          <EmptyTitle className="font-heading text-2xl font-bold">
+            Only owners and admins can add websites
+          </EmptyTitle>
+          <EmptyDescription className="text-base">
+            You&apos;re a member of {workspaceName}, so you can view its websites
+            and analytics. Ask the workspace&apos;s owner or an admin to add a
+            website or to make you an admin.
+          </EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button variant="outline" nativeButton={false} render={<Link href="/dashboard" />}>
+            Back to dashboard
+          </Button>
+        </EmptyContent>
+      </Empty>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-8">
       <PageHeader
         title="Add a website"
-        description="Each website gets its own tracking ID and its own, separate analytics."
+        description={
+          workspace.kind === "personal"
+            ? "Each website gets its own tracking ID and its own, separate analytics. It's added to your personal workspace."
+            : `Each website gets its own tracking ID and its own, separate analytics. It's added to ${workspaceName}, so every member can see it.`
+        }
       />
       <div className="grid items-start gap-6 lg:grid-cols-5">
         <Card className="lg:col-span-3">

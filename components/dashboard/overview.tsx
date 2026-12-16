@@ -4,9 +4,13 @@ import {
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
+  ClipboardCheck,
+  Clock,
   Eye,
   Layers,
+  LogOut,
   Monitor,
+  MousePointer2,
   PauseCircle,
   Plus,
   Radio,
@@ -46,7 +50,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { CHANNELS } from "@/lib/analytics/channels";
+import { channelLabel, sourceLabel } from "@/lib/analytics/attribution";
+import { dashboardQuery, type TrafficFilter } from "@/lib/analytics/filter";
 import { RANGES, type RangeKey } from "@/lib/analytics/ranges";
 import {
   getBreakdowns,
@@ -58,13 +63,27 @@ import {
   getTopPages,
   hasEvents,
 } from "@/lib/dal/analytics";
-import { getMySites, type OwnedSite } from "@/lib/dal/sites";
-import { countryName, formatCount, formatPercent, relativeChange } from "@/lib/format";
+import { getConversionOverview } from "@/lib/dal/conversions";
+import { getEngagement, sessionRates } from "@/lib/dal/engagement";
+import { getWorkspaceSites, type OwnedSite } from "@/lib/dal/sites";
+import { can, getActiveWorkspace } from "@/lib/dal/workspaces";
+import { CountryFlag, VisitorLocation } from "@/components/dashboard/country-flag";
+import { TrafficSource, trafficSourceText } from "@/components/dashboard/traffic-source";
+import {
+  countryName,
+  formatCount,
+  formatDuration,
+  formatPercent,
+  relativeChange,
+} from "@/lib/format";
 import { getAppOrigin, trackingSnippet } from "@/lib/snippet";
 
 // Server Components for the site overview. Each section loads its own data
 // and is rendered inside its own <Suspense>, so sections stream in as they
-// resolve and a slow query only delays its own card.
+// resolve and a slow query only delays its own card. Report cards take the
+// traffic filter (null: all traffic); live cards always show all traffic.
+
+type ReportProps = { site: OwnedSite; range: RangeKey; filter?: TrafficFilter | null };
 
 // ---------------------------------------------------------------------------
 // Setup notices
@@ -147,7 +166,16 @@ export async function SetupNotice({ site }: { site: OwnedSite }) {
 // ---------------------------------------------------------------------------
 // KPI tiles
 
-export function Change({ value, range }: { value: number | null; range: RangeKey }) {
+// `invert`: a rise is bad news (bounce rate).
+export function Change({
+  value,
+  range,
+  invert = false,
+}: {
+  value: number | null;
+  range: RangeKey;
+  invert?: boolean;
+}) {
   const period = `vs previous ${RANGES[range].short}`;
   if (value === null) {
     return (
@@ -163,7 +191,7 @@ export function Change({ value, range }: { value: number | null; range: RangeKey
       <span
         className={cn(
           "inline-flex items-center gap-0.5 font-semibold",
-          up ? "text-success" : "text-destructive",
+          up !== invert ? "text-success" : "text-destructive",
         )}
       >
         <Icon className="size-3.5" aria-hidden />
@@ -209,13 +237,26 @@ export function StatCard({
   );
 }
 
-export async function StatCards({ site, range }: { site: OwnedSite; range: RangeKey }) {
-  const [{ current, previous, series }, live] = await Promise.all([
-    getOverview(site, range),
+function Note({ children }: { children: React.ReactNode }) {
+  return <p className="text-xs text-muted-foreground">{children}</p>;
+}
+
+// A rate's change vs the previous period, when both periods have one.
+function rateChange(current: number | null, previous: number | null) {
+  return current !== null && previous ? relativeChange(current, previous) : null;
+}
+
+export async function StatCards({ site, range, filter = null }: ReportProps) {
+  const [{ current, previous, series }, sessions, conversions, live] = await Promise.all([
+    getOverview(site, range, filter),
+    getEngagement(site, range, filter),
+    getConversionOverview(site, range, filter),
     getLiveVisitors(site),
   ]);
-  const perVisitor = current.visitors ? current.pageviews / current.visitors : 0;
-  const previousPerVisitor = previous.visitors ? previous.pageviews / previous.visitors : 0;
+  const now = sessionRates(sessions.current);
+  const before = sessionRates(sessions.previous);
+  // Visitors who submitted a form, out of visitors who viewed a page.
+  const rate = current.visitors ? Math.min(conversions.current.converters / current.visitors, 1) : null;
 
   return (
     <>
@@ -227,6 +268,17 @@ export async function StatCards({ site, range }: { site: OwnedSite; range: Range
         trend={series.map((point) => point.visitors)}
       />
       <StatCard
+        icon={Layers}
+        label="Sessions"
+        value={formatCount(sessions.current.sessions)}
+        footer={
+          <Change
+            value={relativeChange(sessions.current.sessions, sessions.previous.sessions)}
+            range={range}
+          />
+        }
+      />
+      <StatCard
         icon={Eye}
         label="Page views"
         value={formatCount(current.pageviews)}
@@ -234,15 +286,53 @@ export async function StatCards({ site, range }: { site: OwnedSite; range: Range
         trend={series.map((point) => point.pageviews)}
       />
       <StatCard
-        icon={Layers}
-        label="Views per visitor"
-        value={perVisitor.toFixed(2)}
+        icon={Clock}
+        label="Avg. session duration"
+        value={now.avgDurationMs === null ? "–" : formatDuration(now.avgDurationMs)}
         footer={
-          <Change
-            value={previousPerVisitor ? relativeChange(perVisitor, previousPerVisitor) : null}
-            range={range}
-          />
+          now.avgDurationMs === null ? (
+            <Note>No timing data in this period yet</Note>
+          ) : (
+            <Change value={rateChange(now.avgDurationMs, before.avgDurationMs)} range={range} />
+          )
         }
+      />
+      <StatCard
+        icon={LogOut}
+        label="Bounce rate"
+        value={now.bounceRate === null ? "–" : formatPercent(now.bounceRate)}
+        footer={
+          now.bounceRate === null ? (
+            <Note>Single-page visits under 10 seconds</Note>
+          ) : (
+            <Change value={rateChange(now.bounceRate, before.bounceRate)} range={range} invert />
+          )
+        }
+      />
+      <StatCard
+        icon={MousePointer2}
+        label="Pages per session"
+        value={now.pagesPerSession === null ? "–" : now.pagesPerSession.toFixed(2)}
+        footer={
+          now.pagesPerSession === null ? (
+            <Note>No sessions in this period yet</Note>
+          ) : (
+            <Change value={rateChange(now.pagesPerSession, before.pagesPerSession)} range={range} />
+          )
+        }
+      />
+      <StatCard
+        icon={ClipboardCheck}
+        label="Conversions"
+        value={formatCount(conversions.current.forms)}
+        footer={
+          <Note>
+            {rate === null
+              ? "Successful form submissions"
+              : `${formatPercent(rate)} of visitors converted`}
+          </Note>
+        }
+        trend={conversions.series.map((point) => point.forms)}
       />
       <StatCard
         icon={Radio}
@@ -261,7 +351,7 @@ export async function StatCards({ site, range }: { site: OwnedSite; range: Range
                 )}
               />
             </span>
-            In the last 5 minutes
+            {filter ? "All traffic, last 5 minutes" : "In the last 5 minutes"}
           </p>
         }
       />
@@ -269,8 +359,8 @@ export async function StatCards({ site, range }: { site: OwnedSite; range: Range
   );
 }
 
-export function StatCardsSkeleton() {
-  return Array.from({ length: 4 }, (_, index) => (
+export function StatCardsSkeleton({ count = 4 }: { count?: number }) {
+  return Array.from({ length: count }, (_, index) => (
     <Card key={index}>
       <CardContent className="flex flex-col gap-3">
         <div className="flex items-center gap-2.5">
@@ -287,8 +377,8 @@ export function StatCardsSkeleton() {
 // ---------------------------------------------------------------------------
 // Traffic over time
 
-export async function TrafficCard({ site, range }: { site: OwnedSite; range: RangeKey }) {
-  const { current, series } = await getOverview(site, range);
+export async function TrafficCard({ site, range, filter = null }: ReportProps) {
+  const { current, series } = await getOverview(site, range, filter);
   return (
     <Card className="lg:col-span-2">
       <CardHeader>
@@ -322,56 +412,48 @@ export function TrafficCardSkeleton() {
 // ---------------------------------------------------------------------------
 // Traffic sources
 
-const channelColors = ["bg-chart-1", "bg-chart-2", "bg-chart-3", "bg-chart-4"];
-
-export async function SourcesCard({ site, range }: { site: OwnedSite; range: RangeKey }) {
-  const { channels } = await getSources(site, range);
+// Visitors by channel (each visit's attribution). One series, so one color:
+// the bars show proportion and the numbers carry the meaning. Rows filter
+// the dashboard to that channel.
+export async function SourcesCard({ site, range, filter = null }: ReportProps) {
+  const { channels } = await getSources(site, range, filter);
   const total = channels.reduce((sum, item) => sum + item.visitors, 0);
 
   return (
     <Card>
       <CardHeader>
         <CardTitle className="text-lg font-semibold">Traffic sources</CardTitle>
-        <CardDescription>Where your visitors come from</CardDescription>
+        <CardDescription>How visitors arrive, by channel</CardDescription>
       </CardHeader>
-      <CardContent className="flex flex-1 flex-col gap-6">
+      <CardContent className="flex flex-1 flex-col">
         {total === 0 ? (
-          <p className="flex flex-1 items-center justify-center py-10 text-sm text-muted-foreground">
-            No visitors in this period yet
-          </p>
+          <EmptyList>No visitors in this period yet</EmptyList>
         ) : (
-          <>
-            {/* Part-to-whole as one segmented bar; the list below labels
-                every segment, so color is never the only cue. */}
-            <div className="flex h-3 w-full gap-0.5 overflow-hidden rounded-full" aria-hidden>
-              {channels.map(
-                (item, index) =>
-                  item.visitors > 0 && (
-                    <div
-                      key={item.channel}
-                      className={cn("h-full first:rounded-l-full last:rounded-r-full", channelColors[index])}
-                      style={{ width: `${(item.visitors / total) * 100}%` }}
-                    />
-                  ),
-              )}
-            </div>
-            <ul className="flex flex-col gap-3">
-              {channels.map((item, index) => (
-                <li key={item.channel} className="flex items-center gap-3 text-sm">
-                  <span className={cn("size-2.5 shrink-0 rounded-full", channelColors[index])} aria-hidden />
-                  <span className="flex-1">{CHANNELS[index]}</span>
-                  <span className="text-muted-foreground tabular-nums">
-                    {formatCount(item.visitors)}
-                  </span>
-                  <span className="w-14 text-right font-medium tabular-nums">
+          <BarList
+            labelHeader="Channel"
+            valueHeader="Visitors"
+            items={channels.map((item) => ({
+              key: item.channel ?? "unknown",
+              label: (
+                <span className="flex items-center gap-2">
+                  {channelLabel(item.channel)}
+                  <span className="text-xs text-muted-foreground tabular-nums">
                     {formatPercent(item.visitors / total)}
                   </span>
-                </li>
-              ))}
-            </ul>
-          </>
+                </span>
+              ),
+              title: `${channelLabel(item.channel)}: ${formatCount(item.visitors)} visitors, ${formatCount(item.sessions)} sessions`,
+              value: item.visitors,
+              href: dashboardQuery(range, { channel: item.channel ?? "unknown", source: null }),
+            }))}
+          />
         )}
       </CardContent>
+      {total > 0 && (
+        <CardFooter className="text-xs text-muted-foreground">
+          Select a channel to see only its traffic
+        </CardFooter>
+      )}
     </Card>
   );
 }
@@ -403,8 +485,8 @@ export function EmptyList({ children }: { children: React.ReactNode }) {
   );
 }
 
-export async function TopPagesCard({ site, range }: { site: OwnedSite; range: RangeKey }) {
-  const pages = await getTopPages(site, range);
+export async function TopPagesCard({ site, range, filter = null }: ReportProps) {
+  const pages = await getTopPages(site, range, filter);
   return (
     <Card>
       <CardHeader>
@@ -431,29 +513,60 @@ export async function TopPagesCard({ site, range }: { site: OwnedSite; range: Ra
   );
 }
 
-export async function ReferrersCard({ site, range }: { site: OwnedSite; range: RangeKey }) {
-  const { referrers } = await getSources(site, range);
+// The specific platforms, campaigns and sites that send visitors.
+export async function ReferrersCard({ site, range, filter = null }: ReportProps) {
+  const { sources, campaigns, referrers } = await getSources(site, range, filter);
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-lg font-semibold">Top referrers</CardTitle>
-        <CardDescription>Sites that send you visitors</CardDescription>
+        <CardTitle className="text-lg font-semibold">Top sources</CardTitle>
+        <CardDescription>The platforms and campaigns that send you visitors</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-1 flex-col">
-        {referrers.length > 0 ? (
-          <BarList
-            labelHeader="Source"
-            valueHeader="Visitors"
-            items={referrers.map((referrer) => ({
-              key: referrer.value,
-              label: referrer.value,
-              title: referrer.value,
-              value: referrer.count,
-            }))}
-          />
-        ) : (
-          <EmptyList>No referrals in this period. Direct visits are counted under Traffic sources.</EmptyList>
-        )}
+        <BreakdownTabs
+          tabs={[
+            {
+              value: "sources",
+              label: "Sources",
+              labelHeader: "Source",
+              items: sources.map((row) => ({
+                key: `${row.source}|${row.channel}`,
+                label: <TrafficSource source={row.source} channel={row.channel} />,
+                title: trafficSourceText(row.source, row.channel),
+                value: row.visitors,
+                href: dashboardQuery(range, {
+                  channel: row.channel ?? "unknown",
+                  source: row.channel && row.channel !== "direct" ? row.source : null,
+                }),
+              })),
+              emptyText: "No visitors in this period yet.",
+            },
+            {
+              value: "campaigns",
+              label: "Campaigns",
+              labelHeader: "Campaign (utm_campaign)",
+              items: campaigns.map((row) => ({
+                key: row.value,
+                label: row.value,
+                title: row.value,
+                value: row.visitors,
+              })),
+              emptyText: "No tagged campaigns in this period. Create tracking links in Settings.",
+            },
+            {
+              value: "referrers",
+              label: "Referrers",
+              labelHeader: "Referring site",
+              items: referrers.map((row) => ({
+                key: row.value,
+                label: row.value,
+                title: row.value,
+                value: row.visitors,
+              })),
+              emptyText: "No referring sites in this period.",
+            },
+          ]}
+        />
       </CardContent>
     </Card>
   );
@@ -465,8 +578,8 @@ export const deviceIcons: Record<string, LucideIcon> = {
   tablet: Tablet,
 };
 
-export async function BreakdownCard({ site, range }: { site: OwnedSite; range: RangeKey }) {
-  const { countries, devices, browsers, systems } = await getBreakdowns(site, range);
+export async function BreakdownCard({ site, range, filter = null }: ReportProps) {
+  const { countries, devices, browsers, systems } = await getBreakdowns(site, range, filter);
 
   return (
     <Card>
@@ -483,7 +596,13 @@ export async function BreakdownCard({ site, range }: { site: OwnedSite; range: R
               labelHeader: "Country",
               items: countries.map((row) => ({
                 key: row.value,
-                label: countryName(row.value),
+                label: (
+                  <span className="flex items-center gap-1.5">
+                    <span className="truncate">{countryName(row.value)}</span>
+                    <CountryFlag code={row.value} />
+                  </span>
+                ),
+                title: countryName(row.value),
                 value: row.count,
               })),
               emptyText:
@@ -591,13 +710,19 @@ export async function RecentActivityCard({ site }: { site: OwnedSite }) {
                     <TableCell className="max-w-48 truncate font-medium" title={row.pathname}>
                       {row.pathname}
                     </TableCell>
-                    <TableCell className="hidden max-w-44 truncate sm:table-cell">
-                      {row.country
-                        ? [row.city, countryName(row.country)].filter(Boolean).join(", ")
-                        : "Unknown"}
+                    <TableCell className="hidden sm:table-cell">
+                      <VisitorLocation
+                        country={row.country}
+                        city={row.city}
+                        unknown="Unknown"
+                        textClassName="max-w-44"
+                      />
                     </TableCell>
-                    <TableCell className="hidden max-w-36 truncate text-muted-foreground md:table-cell">
-                      {row.referrerHost ?? "Direct"}
+                    <TableCell
+                      className="hidden max-w-40 truncate text-muted-foreground md:table-cell"
+                      title={trafficSourceText(row.source, row.channel)}
+                    >
+                      {sourceLabel(row.source, row.channel)}
                     </TableCell>
                     <TableCell className="hidden xl:table-cell">
                       <span className="flex items-center gap-2 text-muted-foreground">
@@ -617,16 +742,18 @@ export async function RecentActivityCard({ site }: { site: OwnedSite }) {
 }
 
 // ---------------------------------------------------------------------------
-// All of the user's websites
+// All of the active workspace's websites
 
 export async function WebsitesCard({ currentId }: { currentId: string }) {
-  const sites = await getMySites();
+  const [workspace, sites] = await Promise.all([getActiveWorkspace(), getWorkspaceSites()]);
   const activity = await getSitesActivity(sites);
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-lg font-semibold">Your websites</CardTitle>
+        <CardTitle className="text-lg font-semibold">
+          {workspace.kind === "personal" ? "Your websites" : "Workspace websites"}
+        </CardTitle>
         <CardDescription>Page views, last 7 days</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-1.5">
@@ -660,17 +787,19 @@ export async function WebsitesCard({ currentId }: { currentId: string }) {
           </Link>
         ))}
       </CardContent>
-      <CardFooter className="bg-transparent">
-        <Button
-          variant="outline"
-          className="w-full"
-          nativeButton={false}
-          render={<Link href="/dashboard/new" />}
-        >
-          <Plus data-icon="inline-start" />
-          Add website
-        </Button>
-      </CardFooter>
+      {can(workspace, "sites:manage") && (
+        <CardFooter className="bg-transparent">
+          <Button
+            variant="outline"
+            className="w-full"
+            nativeButton={false}
+            render={<Link href="/dashboard/new" />}
+          >
+            <Plus data-icon="inline-start" />
+            Add website
+          </Button>
+        </CardFooter>
+      )}
     </Card>
   );
 }

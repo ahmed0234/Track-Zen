@@ -19,15 +19,28 @@ import { cacheLife, cacheTag, io } from "next/cache";
 
 import { events } from "@/db/schema";
 import { cacheTags } from "@/lib/cache-tags";
-import { CHANNELS, channelFor, type Channel } from "@/lib/analytics/channels";
+import type { Channel } from "@/lib/analytics/attribution";
+import type { TrafficFilter } from "@/lib/analytics/filter";
 import { RANGES, type RangeKey } from "@/lib/analytics/ranges";
+import {
+  attributionMatches,
+  filteredPageviewIds,
+  sessionCtes,
+  type Period,
+} from "@/lib/dal/sessions";
 import type { OwnedSite } from "@/lib/dal/sites";
 import { getDb } from "@/lib/db";
 
 // Page-view analytics for one site. Every exported reader takes an OwnedSite
 // (see lib/dal/sites.ts), so ownership is checked before any query runs.
-// Conversion reports (lib/dal/conversions.ts) share the cache keys and time
-// buckets defined here.
+// Conversion and engagement reports (lib/dal/conversions.ts, engagement.ts)
+// share the cache keys, time buckets and traffic filter defined here.
+//
+// Traffic filter: with a filter (a channel and/or source, see
+// lib/analytics/filter.ts), page-view reports keep only page views whose
+// session is attributed to it (lib/dal/sessions.ts). Later page views of a
+// visit have no attribution of their own, so they're matched through their
+// session.
 //
 // Caching: aggregates are cached with a *data version* in the cache key: the
 // time of the site's latest event plus the current time bucket. A new page
@@ -40,6 +53,7 @@ export type StatsKey = {
   siteId: string;
   timezone: string;
   range: RangeKey;
+  filter: TrafficFilter | null;
   // Only part of the cache key (see above); not read by the queries.
   version: string;
 };
@@ -73,6 +87,7 @@ async function requestTime(): Promise<number> {
 export async function statsKey(
   site: OwnedSite,
   range: RangeKey,
+  filter: TrafficFilter | null = null,
 ): Promise<StatsKey> {
   const { date, hour } = zonedParts(await requestTime(), site.timezone);
   const window = RANGES[range].unit === "hour" ? `${date}T${hour}` : date;
@@ -80,6 +95,8 @@ export async function statsKey(
     siteId: site.id,
     timezone: site.timezone,
     range,
+    // Normalized, so equal filters share a cache entry.
+    filter: filter ? { channel: filter.channel, source: filter.source } : null,
     version: `${await latestEventAt(site.id)}@${window}`,
   };
 }
@@ -102,11 +119,29 @@ export function rangeStart(
     : sql`(date_trunc('day', now() at time zone ${timezone}) - make_interval(days => ${back}::int)) at time zone ${timezone}`;
 }
 
-function inRange({ siteId, range, timezone }: StatsKey) {
+// The range, and the period of the same length before it.
+export function currentPeriod({ range, timezone }: StatsKey): Period {
+  return { from: rangeStart(range, timezone), to: null };
+}
+
+export function previousPeriod({ range, timezone }: StatsKey): Period {
+  return { from: rangeStart(range, timezone, 2), to: rangeStart(range, timezone) };
+}
+
+// Page views in a period, restricted to the key's traffic filter.
+function pageviewsIn(key: StatsKey, period: Period) {
   return and(
-    isPageview(siteId),
-    gte(events.occurredAt, rangeStart(range, timezone)),
+    isPageview(key.siteId),
+    gte(events.occurredAt, period.from),
+    period.to ? lt(events.occurredAt, period.to) : undefined,
+    key.filter
+      ? sql`${events.id} in ${filteredPageviewIds(key.siteId, period, key.filter)}`
+      : undefined,
   );
+}
+
+function inRange(key: StatsKey) {
+  return pageviewsIn(key, currentPeriod(key));
 }
 
 // ---------------------------------------------------------------------------
@@ -190,17 +225,20 @@ export type Overview = {
   series: SeriesPoint[];
 };
 
-export async function getOverview(site: OwnedSite, range: RangeKey) {
-  return overview(await statsKey(site, range));
+export async function getOverview(
+  site: OwnedSite,
+  range: RangeKey,
+  filter: TrafficFilter | null = null,
+) {
+  return overview(await statsKey(site, range, filter));
 }
 
 async function overview(key: StatsKey): Promise<Overview> {
   "use cache";
   cacheStats(key.siteId);
 
-  const { siteId, range, timezone } = key;
+  const { range, timezone } = key;
   const db = getDb();
-  const start = rangeStart(range, timezone);
   const totals = {
     pageviews: count(),
     visitors: countDistinct(events.visitorId),
@@ -210,16 +248,7 @@ async function overview(key: StatsKey): Promise<Overview> {
 
   const [[current], [previous], rows] = await Promise.all([
     db.select(totals).from(events).where(inRange(key)),
-    db
-      .select(totals)
-      .from(events)
-      .where(
-        and(
-          isPageview(siteId),
-          gte(events.occurredAt, rangeStart(range, timezone, 2)),
-          lt(events.occurredAt, start),
-        ),
-      ),
+    db.select(totals).from(events).where(pageviewsIn(key, previousPeriod(key))),
     db
       .select({ bucket, ...totals })
       .from(events)
@@ -262,8 +291,12 @@ async function topBy(
     .limit(limit);
 }
 
-export async function getTopPages(site: OwnedSite, range: RangeKey) {
-  return topPages(await statsKey(site, range));
+export async function getTopPages(
+  site: OwnedSite,
+  range: RangeKey,
+  filter: TrafficFilter | null = null,
+) {
+  return topPages(await statsKey(site, range, filter));
 }
 
 async function topPages(key: StatsKey) {
@@ -272,44 +305,64 @@ async function topPages(key: StatsKey) {
   return topBy(key, events.pathname, "pageviews", 8);
 }
 
-export type Sources = {
-  channels: { channel: Channel; visitors: number }[];
-  referrers: RankedRow[];
+// Traffic sources, by the attribution of each visit (session, see
+// lib/dal/sessions.ts), for sessions that started in the range. A visitor
+// with sessions from two sources counts once under each; sessions are never
+// counted twice.
+export type SourceRow = {
+  source: string | null;
+  // Null: unknown.
+  channel: Channel | null;
+  visitors: number;
+  sessions: number;
 };
 
-export async function getSources(site: OwnedSite, range: RangeKey) {
-  return sources(await statsKey(site, range));
+export type SourceCount = { value: string; visitors: number; sessions: number };
+
+export type Sources = {
+  channels: { channel: Channel | null; visitors: number; sessions: number }[];
+  sources: SourceRow[];
+  campaigns: SourceCount[];
+  referrers: SourceCount[];
+};
+
+export async function getSources(
+  site: OwnedSite,
+  range: RangeKey,
+  filter: TrafficFilter | null = null,
+) {
+  return sources(await statsKey(site, range, filter));
 }
 
 async function sources(key: StatsKey): Promise<Sources> {
   "use cache";
   cacheStats(key.siteId);
 
-  const visitors = countDistinct(events.visitorId);
-  const rows = await getDb()
-    .select({ host: events.referrerHost, visitors })
-    .from(events)
-    .where(inRange(key))
-    .groupBy(events.referrerHost)
-    .orderBy(desc(visitors))
-    .limit(1000);
-
-  const byChannel = new Map<Channel, number>();
-  for (const row of rows) {
-    const channel = channelFor(row.host);
-    byChannel.set(channel, (byChannel.get(channel) ?? 0) + row.visitors);
-  }
-
-  return {
-    channels: CHANNELS.map((channel) => ({
-      channel,
-      visitors: byChannel.get(channel) ?? 0,
-    })),
-    referrers: rows
-      .filter((row) => row.host !== null)
-      .slice(0, 8)
-      .map((row) => ({ value: row.host!, count: row.visitors })),
-  };
+  const period = currentPeriod(key);
+  // One statement, so the sessions are computed once for all four lists.
+  // `columns` are trusted literals from this function, never input.
+  const list = (columns: string, limit: number | null, column = columns) =>
+    sql.raw(`(select coalesce(json_agg(r), '[]') from (
+      select ${columns}, count(distinct visitor_id)::int as visitors, count(*)::int as sessions
+      from matched ${column === columns ? "" : `where ${column} is not null`}
+      group by ${column}
+      order by visitors desc, sessions desc, ${column}
+      ${limit ? `limit ${limit}` : ""}
+    ) r)`);
+  const [row] = await getDb().execute<Sources>(
+    sql`${sessionCtes(key.siteId, period)},
+    matched as (
+      select * from s
+      where started_at >= ${period.from} and ${attributionMatches(key.filter, "s")}
+    )
+    select
+      ${list("channel", null)} as channels,
+      ${list("source, channel", 8)} as sources,
+      ${list("utm_campaign as value", 8, "utm_campaign")} as campaigns,
+      ${list("referrer_host as value", 8, "referrer_host")} as referrers`,
+    "objects",
+  );
+  return row;
 }
 
 export type Breakdowns = Record<
@@ -317,8 +370,12 @@ export type Breakdowns = Record<
   RankedRow[]
 >;
 
-export async function getBreakdowns(site: OwnedSite, range: RangeKey) {
-  return breakdowns(await statsKey(site, range));
+export async function getBreakdowns(
+  site: OwnedSite,
+  range: RangeKey,
+  filter: TrafficFilter | null = null,
+) {
+  return breakdowns(await statsKey(site, range, filter));
 }
 
 async function breakdowns(key: StatsKey): Promise<Breakdowns> {
@@ -358,7 +415,10 @@ export type RecentPageview = {
   city: string | null;
   device: "desktop" | "mobile" | "tablet" | null;
   browser: string | null;
-  referrerHost: string | null;
+  // The visit's attribution: its entry's, or for a later page view, the
+  // visitor's latest entry up to then (non-direct first). Null if unknown.
+  source: string | null;
+  channel: Channel | null;
 };
 
 export async function getRecentPageviews(
@@ -374,12 +434,28 @@ export async function getRecentPageviews(
       city: events.city,
       device: events.device,
       browser: events.browser,
-      referrerHost: events.referrerHost,
+      attribution: sql<{ source: string | null; channel: Channel } | null>`(
+        select json_build_object('source', x.source, 'channel', x.channel)
+        from events x
+        where x.site_id = events.site_id
+          and x.visitor_id = events.visitor_id
+          and x.type = 'pageview' and x.channel is not null
+          and x.occurred_at <= events.occurred_at
+        order by x.channel = 'direct', x.occurred_at desc
+        limit 1
+      )`,
     })
     .from(events)
     .where(isPageview(site.id))
     .orderBy(desc(events.occurredAt))
-    .limit(limit);
+    .limit(limit)
+    .then((rows) =>
+      rows.map(({ attribution, ...row }) => ({
+        ...row,
+        source: attribution?.source ?? null,
+        channel: attribution?.channel ?? null,
+      })),
+    );
 }
 
 // Whether the site has recorded anything yet (page views or conversions).

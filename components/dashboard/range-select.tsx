@@ -14,12 +14,19 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
+import { dashboardQuery, type TrafficFilter } from "@/lib/analytics/filter-url";
 import { RANGES, type RangeKey } from "@/lib/analytics/ranges";
 
 // Date range picker. The range lives in the URL (?range=7d), so it can be
-// shared and survives reloads. The old data stays on screen, with a spinner,
-// until the new range has loaded.
-export function RangeSelect({ value }: { value: RangeKey }) {
+// shared and survives reloads; a traffic filter in the URL is kept. The old
+// data stays on screen, with a spinner, until the new range has loaded.
+export function RangeSelect({
+  value,
+  filter = null,
+}: {
+  value: RangeKey;
+  filter?: TrafficFilter | null;
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const [pending, startTransition] = useTransition();
@@ -41,7 +48,7 @@ export function RangeSelect({ value }: { value: RangeKey }) {
             value={value}
             onValueChange={(next: RangeKey) =>
               startTransition(() =>
-                router.push(`${pathname}?range=${next}`, { scroll: false }),
+                router.push(`${pathname}${dashboardQuery(next, filter)}`, { scroll: false }),
               )
             }
           >

@@ -6,16 +6,26 @@ import { redirect } from "next/navigation";
 
 import { sites } from "@/db/schema";
 import { cacheTags } from "@/lib/cache-tags";
-import { isUuid, requireUserId } from "@/lib/dal/sites";
+import { isUuid } from "@/lib/dal/sites";
+import { can, getActiveWorkspace, type ActiveWorkspace } from "@/lib/dal/workspaces";
 import { getDb } from "@/lib/db";
 import { normalizeDomain } from "@/lib/domain";
 import { generateTrackingId } from "@/lib/tracking-id";
 
 // Site mutations. Each action authenticates itself (Server Actions are public
-// HTTP endpoints) and scopes every write to the caller's own sites with
-// `owner_id = userId` in the same statement.
+// HTTP endpoints), resolves the active workspace from the session, checks the
+// `sites:manage` permission (owners and admins), and scopes every write to
+// the workspace's sites with `workspace_id = …` in the same statement.
 
-const MAX_SITES_PER_USER = 50;
+const MAX_SITES_PER_WORKSPACE = 50;
+
+const NOT_ALLOWED = "Only the workspace's owner and admins can change websites.";
+
+// The active workspace, if the signed-in user may manage its websites.
+async function siteManager(): Promise<ActiveWorkspace | null> {
+  const workspace = await getActiveWorkspace();
+  return can(workspace, "sites:manage") ? workspace : null;
+}
 
 export type SiteFormValues = { name: string; domain: string };
 
@@ -65,14 +75,15 @@ function violatedConstraint(error: unknown): string | undefined {
   return code === "23505" ? constraint : undefined;
 }
 
-const DUPLICATE_DOMAIN = "You've already added this website.";
+const DUPLICATE_DOMAIN = "This workspace already has this website.";
 
 export async function createSite(
   _previous: SiteFormState,
   formData: FormData,
 ): Promise<SiteFormState> {
-  const userId = await requireUserId();
+  const workspace = await siteManager();
   const { values, domain, errors } = readSiteForm(formData);
+  if (!workspace) return invalid(values, {}, NOT_ALLOWED);
   if (!domain || Object.keys(errors).length > 0) return invalid(values, errors);
 
   const timezoneInput = String(formData.get("timezone") ?? "");
@@ -82,9 +93,13 @@ export async function createSite(
   const [{ total }] = await db
     .select({ total: count() })
     .from(sites)
-    .where(eq(sites.ownerId, userId));
-  if (total >= MAX_SITES_PER_USER) {
-    return invalid(values, {}, `You can add up to ${MAX_SITES_PER_USER} websites.`);
+    .where(eq(sites.workspaceId, workspace.id));
+  if (total >= MAX_SITES_PER_WORKSPACE) {
+    return invalid(
+      values,
+      {},
+      `A workspace can have up to ${MAX_SITES_PER_WORKSPACE} websites.`,
+    );
   }
 
   let siteId: string | undefined;
@@ -94,7 +109,8 @@ export async function createSite(
       const [site] = await db
         .insert(sites)
         .values({
-          ownerId: userId,
+          workspaceId: workspace.id,
+          createdBy: workspace.userId,
           name: values.name,
           domain,
           timezone,
@@ -104,7 +120,7 @@ export async function createSite(
       siteId = site.id;
     } catch (error) {
       const constraint = violatedConstraint(error);
-      if (constraint === "sites_owner_domain_key") {
+      if (constraint === "sites_workspace_domain_key") {
         return invalid(values, { domain: DUPLICATE_DOMAIN });
       }
       if (constraint !== "sites_tracking_id_key") {
@@ -117,7 +133,7 @@ export async function createSite(
     return invalid(values, {}, "Couldn't add the website. Please try again.");
   }
 
-  updateTag(cacheTags.userSites(userId));
+  updateTag(cacheTags.workspaceSites(workspace.id));
   redirect(`/dashboard/${siteId}`);
 }
 
@@ -126,8 +142,9 @@ export async function updateSite(
   _previous: SiteFormState,
   formData: FormData,
 ): Promise<SiteFormState> {
-  const userId = await requireUserId();
+  const workspace = await siteManager();
   const { values, domain, errors } = readSiteForm(formData);
+  if (!workspace) return invalid(values, {}, NOT_ALLOWED);
   if (!domain || Object.keys(errors).length > 0) return invalid(values, errors);
   if (!isUuid(siteId)) return invalid(values, {}, "Website not found.");
 
@@ -136,10 +153,10 @@ export async function updateSite(
     [updated] = await getDb()
       .update(sites)
       .set({ name: values.name, domain })
-      .where(and(eq(sites.id, siteId), eq(sites.ownerId, userId)))
+      .where(and(eq(sites.id, siteId), eq(sites.workspaceId, workspace.id)))
       .returning({ trackingId: sites.trackingId });
   } catch (error) {
-    if (violatedConstraint(error) === "sites_owner_domain_key") {
+    if (violatedConstraint(error) === "sites_workspace_domain_key") {
       return invalid(values, { domain: DUPLICATE_DOMAIN });
     }
     console.error("updateSite failed", error);
@@ -147,7 +164,7 @@ export async function updateSite(
   }
   if (!updated) return invalid(values, {}, "Website not found.");
 
-  updateTag(cacheTags.userSites(userId));
+  updateTag(cacheTags.workspaceSites(workspace.id));
   updateTag(cacheTags.site(siteId));
   // The collect endpoint checks the domain, so refresh its copy too.
   updateTag(cacheTags.tracking(updated.trackingId));
@@ -169,8 +186,9 @@ export async function setTrackingOption(
   option: TrackingOption,
   enabled: boolean,
 ): Promise<{ ok: boolean }> {
-  const userId = await requireUserId();
+  const workspace = await siteManager();
   if (
+    !workspace ||
     !isUuid(siteId) ||
     typeof enabled !== "boolean" ||
     !Object.hasOwn(trackingColumns, option)
@@ -183,7 +201,7 @@ export async function setTrackingOption(
     [updated] = await getDb()
       .update(sites)
       .set({ [trackingColumns[option]]: enabled })
-      .where(and(eq(sites.id, siteId), eq(sites.ownerId, userId)))
+      .where(and(eq(sites.id, siteId), eq(sites.workspaceId, workspace.id)))
       .returning({ trackingId: sites.trackingId });
   } catch (error) {
     console.error("setTrackingOption failed", error);
@@ -191,7 +209,7 @@ export async function setTrackingOption(
   }
   if (!updated) return { ok: false };
 
-  updateTag(cacheTags.userSites(userId));
+  updateTag(cacheTags.workspaceSites(workspace.id));
   updateTag(cacheTags.site(siteId));
   // The collect endpoint enforces the switches, so refresh its copy too.
   updateTag(cacheTags.tracking(updated.trackingId));
@@ -199,17 +217,17 @@ export async function setTrackingOption(
 }
 
 export async function deleteSite(siteId: string): Promise<{ ok: false }> {
-  const userId = await requireUserId();
-  if (!isUuid(siteId)) return { ok: false };
+  const workspace = await siteManager();
+  if (!workspace || !isUuid(siteId)) return { ok: false };
 
   // Its events are deleted with it (ON DELETE CASCADE).
   const [deleted] = await getDb()
     .delete(sites)
-    .where(and(eq(sites.id, siteId), eq(sites.ownerId, userId)))
+    .where(and(eq(sites.id, siteId), eq(sites.workspaceId, workspace.id)))
     .returning({ trackingId: sites.trackingId });
   if (!deleted) return { ok: false };
 
-  updateTag(cacheTags.userSites(userId));
+  updateTag(cacheTags.workspaceSites(workspace.id));
   updateTag(cacheTags.site(siteId));
   updateTag(cacheTags.tracking(deleted.trackingId));
   updateTag(cacheTags.stats(siteId));

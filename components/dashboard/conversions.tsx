@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { cn } from "cn";
 
+import { BarList } from "@/components/dashboard/bar-list";
 import { BreakdownTabs } from "@/components/dashboard/breakdown-tabs";
 import { ConversionsChart } from "@/components/dashboard/conversions-chart";
 import {
@@ -55,20 +56,29 @@ import {
   type ConversionKind,
   type ConversionType,
 } from "@/lib/analytics/conversions";
+import type { TrafficFilter } from "@/lib/analytics/filter";
 import { RANGES, type RangeKey } from "@/lib/analytics/ranges";
 import { getOverview, hasEvents } from "@/lib/dal/analytics";
 import {
   getConversionBreakdowns,
   getConversionOverview,
   getRecentConversions,
-  hasConversions,
+  hasActions,
 } from "@/lib/dal/conversions";
 import type { OwnedSite } from "@/lib/dal/sites";
-import { countryName, formatCount, formatPercent, relativeChange } from "@/lib/format";
+import { VisitorLocation } from "@/components/dashboard/country-flag";
+import { TrafficSource, trafficSourceText } from "@/components/dashboard/traffic-source";
+import { channelLabel, sourceLabel } from "@/lib/analytics/attribution";
+import { formatCount, formatPercent, relativeChange } from "@/lib/format";
 
-// Server Components for the Conversions page (CTA clicks and form
-// submissions). Like the overview, each section loads its own data and is
-// rendered inside its own <Suspense>.
+// Server Components for the Conversions page. Only successful form
+// submissions are conversions. CTA clicks (Call now, Book now…) are shown
+// beside them as engagement and are never added to conversion counts or the
+// conversion rate. Like the overview, each section loads its own data and is
+// rendered inside its own <Suspense>, and report cards take the traffic
+// filter (applied to each event's own attribution).
+
+type Props = { site: OwnedSite; range: RangeKey; filter?: TrafficFilter | null };
 
 const kindIcons: Record<ConversionKind, LucideIcon> = {
   call: Phone,
@@ -88,11 +98,16 @@ const typeColors: Record<ConversionType, string> = {
   form_submit: "bg-chart-2",
 };
 
+const typeBadgeLabels: Record<ConversionType, string> = {
+  cta_click: "CTA click",
+  form_submit: "Conversion",
+};
+
 function TypeBadge({ type }: { type: ConversionType }) {
   return (
-    <Badge variant="outline" className="gap-1.5 font-normal">
+    <Badge variant="outline" className="gap-1.5 font-normal" title={TYPE_LABELS[type]}>
       <span className={cn("size-1.5 rounded-full", typeColors[type])} aria-hidden />
-      {TYPE_LABELS[type]}
+      {typeBadgeLabels[type]}
     </Badge>
   );
 }
@@ -105,16 +120,16 @@ export async function ConversionNotice({ site }: { site: OwnedSite }) {
     return (
       <Alert>
         <PauseCircle />
-        <AlertTitle>CTA &amp; form tracking is off</AlertTitle>
+        <AlertTitle>Conversion &amp; CTA tracking is off</AlertTitle>
         <AlertDescription>
-          New CTA clicks and form submissions aren&apos;t recorded. Turn it on
+          New form submissions and CTA clicks aren&apos;t recorded. Turn it on
           in settings; there&apos;s nothing to install. <SettingsLink site={site} />
         </AlertDescription>
       </Alert>
     );
   }
 
-  if (await hasConversions(site)) return null;
+  if (await hasActions(site)) return null;
   const installed = await hasEvents(site);
 
   return (
@@ -134,15 +149,16 @@ export async function ConversionNotice({ site }: { site: OwnedSite }) {
           {installed
             ? "Your TrackZen snippet already tracks them: there's nothing else to install. "
             : "They're tracked by the same snippet as page views; install it from settings first. "}
-          A conversion is a click on a button such as Call now, Book now or Get
-          a quote, a phone, email or booking link, or a form that&apos;s
-          submitted successfully.
+          A conversion is a form that&apos;s submitted successfully. Clicks on
+          buttons such as Call now, Book now or Get a quote, and on phone,
+          email or booking links, are tracked separately as CTA clicks: they
+          show interest, but aren&apos;t counted as conversions.
         </CardDescription>
       </CardHeader>
       <CardFooter className="flex-wrap justify-between gap-3">
         <span className="flex items-center gap-2 text-sm text-muted-foreground">
           <Spinner />
-          Waiting for the first conversion…
+          Waiting for the first conversion or CTA click…
         </span>
         {installed ? <RefreshButton /> : <SettingsLink site={site} />}
       </CardFooter>
@@ -153,25 +169,18 @@ export async function ConversionNotice({ site }: { site: OwnedSite }) {
 // ---------------------------------------------------------------------------
 // KPI tiles
 
-export async function ConversionStatCards({
-  site,
-  range,
-}: {
-  site: OwnedSite;
-  range: RangeKey;
-}) {
+export async function ConversionStatCards({ site, range, filter = null }: Props) {
   const [{ current, previous, series }, traffic] = await Promise.all([
-    getConversionOverview(site, range),
-    getOverview(site, range),
+    getConversionOverview(site, range, filter),
+    getOverview(site, range, filter),
   ]);
-  const total = current.clicks + current.forms;
-  const previousTotal = previous.clicks + previous.forms;
-  // Visitors who converted, out of visitors who viewed a page. Both counts
-  // use the same daily visitor IDs, so the ratio is consistent.
+  // Visitors who submitted a form, out of visitors who viewed a page. Both
+  // counts use the same daily visitor IDs (and the same filter), so the
+  // ratio is consistent. CTA clicks never count.
   const visitors = traffic.current.visitors;
-  const rate = visitors ? Math.min(current.visitors / visitors, 1) : null;
+  const rate = visitors ? Math.min(current.converters / visitors, 1) : null;
   const previousRate = traffic.previous.visitors
-    ? Math.min(previous.visitors / traffic.previous.visitors, 1)
+    ? Math.min(previous.converters / traffic.previous.visitors, 1)
     : 0;
 
   return (
@@ -179,20 +188,6 @@ export async function ConversionStatCards({
       <StatCard
         icon={Target}
         label="Conversions"
-        value={formatCount(total)}
-        footer={<Change value={relativeChange(total, previousTotal)} range={range} />}
-        trend={series.map((point) => point.clicks + point.forms)}
-      />
-      <StatCard
-        icon={MousePointerClick}
-        label="CTA clicks"
-        value={formatCount(current.clicks)}
-        footer={<Change value={relativeChange(current.clicks, previous.clicks)} range={range} />}
-        trend={series.map((point) => point.clicks)}
-      />
-      <StatCard
-        icon={ClipboardCheck}
-        label="Form submissions"
         value={formatCount(current.forms)}
         footer={<Change value={relativeChange(current.forms, previous.forms)} range={range} />}
         trend={series.map((point) => point.forms)}
@@ -212,10 +207,29 @@ export async function ConversionStatCards({
             <Change value={relativeChange(rate, previousRate)} range={range} />
           ) : (
             <p className="text-xs text-muted-foreground">
-              {formatCount(current.visitors)} of {formatCount(visitors)} visitors converted
+              {formatCount(current.converters)} of {formatCount(visitors)} visitors converted
             </p>
           )
         }
+      />
+      <StatCard
+        icon={ClipboardCheck}
+        label="Converting visitors"
+        value={formatCount(current.converters)}
+        footer={
+          <Change value={relativeChange(current.converters, previous.converters)} range={range} />
+        }
+      />
+      <StatCard
+        icon={MousePointerClick}
+        label="CTA clicks"
+        value={formatCount(current.clicks)}
+        footer={
+          <p className="text-xs text-muted-foreground">
+            Engagement, not counted as conversions
+          </p>
+        }
+        trend={series.map((point) => point.clicks)}
       />
     </>
   );
@@ -224,18 +238,12 @@ export async function ConversionStatCards({
 // ---------------------------------------------------------------------------
 // Conversions over time
 
-export async function ConversionsTrendCard({
-  site,
-  range,
-}: {
-  site: OwnedSite;
-  range: RangeKey;
-}) {
-  const { current, series } = await getConversionOverview(site, range);
+export async function ConversionsTrendCard({ site, range, filter = null }: Props) {
+  const { current, series } = await getConversionOverview(site, range, filter);
   return (
     <Card className="lg:col-span-2">
       <CardHeader>
-        <CardTitle className="text-lg font-semibold">Conversions over time</CardTitle>
+        <CardTitle className="text-lg font-semibold">Conversions and CTA clicks</CardTitle>
         <CardDescription>
           {RANGES[range].label}, by {RANGES[range].unit} ({site.timezone})
         </CardDescription>
@@ -304,20 +312,20 @@ function DetailList({
   );
 }
 
-function splitMeta(clicks: number, forms: number) {
-  const parts = [];
-  if (clicks) parts.push(`${formatCount(clicks)} ${clicks === 1 ? "click" : "clicks"}`);
-  if (forms) parts.push(`${formatCount(forms)} ${forms === 1 ? "form" : "forms"}`);
-  return parts.join(" · ") || "None";
+// Rows whose value is conversions show their CTA clicks beside it.
+function clicksMeta(clicks: number) {
+  return clicks ? `${formatCount(clicks)} CTA ${clicks === 1 ? "click" : "clicks"}` : null;
 }
 
-export async function TopCtasCard({ site, range }: { site: OwnedSite; range: RangeKey }) {
-  const { ctas } = await getConversionBreakdowns(site, range);
+export async function TopCtasCard({ site, range, filter = null }: Props) {
+  const { ctas } = await getConversionBreakdowns(site, range, filter);
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-lg font-semibold">Top CTAs</CardTitle>
-        <CardDescription>Most clicked conversion buttons and links</CardDescription>
+        <CardTitle className="text-lg font-semibold">CTA clicks</CardTitle>
+        <CardDescription>
+          Most clicked call, booking and contact buttons. Engagement, not conversions
+        </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-1 flex-col">
         {ctas.length > 0 ? (
@@ -348,19 +356,19 @@ export async function TopCtasCard({ site, range }: { site: OwnedSite; range: Ran
   );
 }
 
-export async function TopFormsCard({ site, range }: { site: OwnedSite; range: RangeKey }) {
-  const { forms } = await getConversionBreakdowns(site, range);
+export async function TopFormsCard({ site, range, filter = null }: Props) {
+  const { forms } = await getConversionBreakdowns(site, range, filter);
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-lg font-semibold">Forms</CardTitle>
+        <CardTitle className="text-lg font-semibold">Conversions by form</CardTitle>
         <CardDescription>Successful submissions per form</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-1 flex-col">
         {forms.length > 0 ? (
           <DetailList
             labelHeader="Form"
-            valueHeader="Submissions"
+            valueHeader="Conversions"
             items={forms.map((form) => ({
               key: form.label,
               title: form.label,
@@ -382,10 +390,11 @@ export async function TopFormsCard({ site, range }: { site: OwnedSite; range: Ra
   );
 }
 
-// Where on the page conversions happen. The main page areas are always
+// Where on the page visitors convert, and where they click CTAs, one tab
+// each so the two are never added together. The main page areas are always
 // listed, so an empty header or footer shows as zero instead of vanishing.
-export async function PlacementsCard({ site, range }: { site: OwnedSite; range: RangeKey }) {
-  const { placements } = await getConversionBreakdowns(site, range);
+export async function PlacementsCard({ site, range, filter = null }: Props) {
+  const { placements } = await getConversionBreakdowns(site, range, filter);
   const byPlacement = new Map(placements.map((row) => [row.value, row]));
   const rows = PLACEMENT_ORDER.filter(
     (placement) =>
@@ -395,54 +404,64 @@ export async function PlacementsCard({ site, range }: { site: OwnedSite; range: 
     clicks: byPlacement.get(placement)?.clicks ?? 0,
     forms: byPlacement.get(placement)?.forms ?? 0,
   }));
+  const tab = (metric: "forms" | "clicks") =>
+    rows
+      .filter((row) => row[metric] > 0 || ["header", "main", "footer"].includes(row.placement))
+      .toSorted((a, b) => b[metric] - a[metric])
+      .map((row) => ({
+        key: row.placement,
+        label: PLACEMENT_LABELS[row.placement],
+        title: PLACEMENT_LABELS[row.placement],
+        value: row[metric],
+      }));
   const total = rows.reduce((sum, row) => sum + row.clicks + row.forms, 0);
 
   return (
     <Card>
       <CardHeader>
         <CardTitle className="text-lg font-semibold">By location</CardTitle>
-        <CardDescription>Where on the page visitors convert</CardDescription>
+        <CardDescription>Where on the page visitors convert and click</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-1 flex-col">
         {total === 0 ? (
-          <EmptyList>No conversions in this period yet</EmptyList>
+          <EmptyList>No conversions or CTA clicks in this period yet</EmptyList>
         ) : (
-          <DetailList
-            labelHeader="Location"
-            valueHeader="Conversions"
-            items={rows.map((row) => ({
-              key: row.placement,
-              title: PLACEMENT_LABELS[row.placement],
-              meta: splitMeta(row.clicks, row.forms),
-              value: row.clicks + row.forms,
-            }))}
+          <BreakdownTabs
+            tabs={[
+              {
+                value: "forms",
+                label: "Conversions",
+                labelHeader: "Location",
+                valueHeader: "Conversions",
+                items: tab("forms"),
+              },
+              {
+                value: "clicks",
+                label: "CTA clicks",
+                labelHeader: "Location",
+                valueHeader: "Clicks",
+                items: tab("clicks"),
+              },
+            ]}
           />
         )}
       </CardContent>
-      {total > 0 && (
-        <CardFooter className="justify-between text-xs text-muted-foreground">
-          <span>Top location</span>
-          <span className="font-medium text-foreground">
-            {(() => {
-              const top = rows.toSorted(
-                (a, b) => b.clicks + b.forms - (a.clicks + a.forms),
-              )[0];
-              return `${PLACEMENT_LABELS[top.placement]}, ${formatPercent((top.clicks + top.forms) / total)}`;
-            })()}
-          </span>
-        </CardFooter>
-      )}
     </Card>
   );
 }
 
-export async function ActionsCard({ site, range }: { site: OwnedSite; range: RangeKey }) {
-  const { kinds, pages } = await getConversionBreakdowns(site, range);
+export async function ActionsCard({ site, range, filter = null }: Props) {
+  const { kinds, pages } = await getConversionBreakdowns(site, range, filter);
   const pageItems = pages.map((page) => ({
     key: page.value,
-    label: page.value,
+    label: (
+      <span className="flex min-w-0 items-center gap-2">
+        <span className="truncate">{page.value}</span>
+        <span className="shrink-0 text-xs text-muted-foreground">{clicksMeta(page.clicks)}</span>
+      </span>
+    ),
     title: page.value,
-    value: page.clicks + page.forms,
+    value: page.forms,
   }));
   const kindItems = kinds.map((row) => {
     const Icon = kindIcons[row.value];
@@ -453,10 +472,10 @@ export async function ActionsCard({ site, range }: { site: OwnedSite; range: Ran
         <span className="flex items-center gap-2">
           <Icon className="size-4 text-muted-foreground" aria-hidden />
           {KIND_LABELS[row.value]}
-          <span className="text-xs text-muted-foreground">{splitMeta(row.clicks, row.forms)}</span>
+          <span className="text-xs text-muted-foreground">{clicksMeta(row.clicks)}</span>
         </span>
       ),
-      value: row.clicks + row.forms,
+      value: row.forms,
     };
   });
 
@@ -464,7 +483,7 @@ export async function ActionsCard({ site, range }: { site: OwnedSite; range: Ran
     <Card>
       <CardHeader>
         <CardTitle className="text-lg font-semibold">Pages &amp; actions</CardTitle>
-        <CardDescription>Where conversions happen, and what visitors ask for</CardDescription>
+        <CardDescription>Where visitors convert, and what they ask for</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-1 flex-col">
         <BreakdownTabs
@@ -475,7 +494,7 @@ export async function ActionsCard({ site, range }: { site: OwnedSite; range: Ran
               labelHeader: "Page",
               valueHeader: "Conversions",
               items: pageItems,
-              emptyText: "No conversions in this period yet",
+              emptyText: "No conversions or CTA clicks in this period yet",
             },
             {
               value: "actions",
@@ -483,10 +502,108 @@ export async function ActionsCard({ site, range }: { site: OwnedSite; range: Ran
               labelHeader: "Action",
               valueHeader: "Conversions",
               items: kindItems,
-              emptyText: "No conversions in this period yet",
+              emptyText: "No conversions or CTA clicks in this period yet",
             },
           ]}
         />
+      </CardContent>
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Attribution: which sources and campaigns bring conversions. Each conversion
+// is attributed on ingestion to the visit it happened in.
+
+export async function ConversionSourcesCard({ site, range, filter = null }: Props) {
+  const { sources, channels } = await getConversionBreakdowns(site, range, filter);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-lg font-semibold">By source</CardTitle>
+        <CardDescription>The platforms and channels that bring conversions</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-1 flex-col">
+        <BreakdownTabs
+          tabs={[
+            {
+              value: "sources",
+              label: "Sources",
+              labelHeader: "Source",
+              valueHeader: "Conversions",
+              items: sources.map((row) => ({
+                key: `${row.value}|${row.channel}`,
+                title: trafficSourceText(row.value, row.channel),
+                label: (
+                  <span className="flex min-w-0 items-center gap-2">
+                    <TrafficSource source={row.value} channel={row.channel} />
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {clicksMeta(row.clicks)}
+                    </span>
+                  </span>
+                ),
+                value: row.forms,
+              })),
+              emptyText: "No conversions or CTA clicks in this period yet",
+            },
+            {
+              value: "channels",
+              label: "Channels",
+              labelHeader: "Channel",
+              valueHeader: "Conversions",
+              items: channels.map((row) => ({
+                key: row.value ?? "unknown",
+                title: channelLabel(row.value),
+                label: (
+                  <span className="flex items-center gap-2">
+                    {channelLabel(row.value)}
+                    <span className="text-xs text-muted-foreground">{clicksMeta(row.clicks)}</span>
+                  </span>
+                ),
+                value: row.forms,
+              })),
+              emptyText: "No conversions or CTA clicks in this period yet",
+            },
+          ]}
+        />
+      </CardContent>
+    </Card>
+  );
+}
+
+export async function ConversionCampaignsCard({ site, range, filter = null }: Props) {
+  const { campaigns } = await getConversionBreakdowns(site, range, filter);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-lg font-semibold">Campaigns</CardTitle>
+        <CardDescription>Conversions from links tagged with utm_campaign</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-1 flex-col">
+        {campaigns.length > 0 ? (
+          <BarList
+            labelHeader="Campaign"
+            valueHeader="Conversions"
+            items={campaigns.map((row) => ({
+              key: row.value,
+              title: row.value,
+              label: (
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="truncate">{row.value}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {clicksMeta(row.clicks)}
+                  </span>
+                </span>
+              ),
+              value: row.forms,
+            }))}
+          />
+        ) : (
+          <EmptyList>
+            No conversions from tagged campaigns in this period.{" "}
+            <SettingsLink site={site} /> to create tracking links.
+          </EmptyList>
+        )}
       </CardContent>
     </Card>
   );
@@ -518,20 +635,22 @@ export async function RecentConversionsCard({ site }: { site: OwnedSite }) {
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-lg font-semibold">
-          Recent conversions
+          Recent conversions &amp; CTA clicks
           <Badge variant="secondary" className="gap-1.5">
             <span className="size-1.5 rounded-full bg-success" aria-hidden />
             Live
           </Badge>
         </CardTitle>
-        <CardDescription>The latest CTA clicks and form submissions</CardDescription>
+        <CardDescription>
+          The latest form submissions (conversions) and CTA clicks, from all traffic
+        </CardDescription>
         <CardAction>
           <RefreshButton label="Refresh" />
         </CardAction>
       </CardHeader>
       <CardContent className="flex flex-1 flex-col">
         {rows.length === 0 ? (
-          <EmptyList>Conversions will show up here as they happen.</EmptyList>
+          <EmptyList>Conversions and CTA clicks will show up here as they happen.</EmptyList>
         ) : (
           <Table>
             <TableHeader>
@@ -540,6 +659,7 @@ export async function RecentConversionsCard({ site }: { site: OwnedSite }) {
                 <TableHead>Conversion</TableHead>
                 <TableHead className="hidden sm:table-cell">Location</TableHead>
                 <TableHead className="hidden md:table-cell">Page</TableHead>
+                <TableHead className="hidden lg:table-cell">Source</TableHead>
                 <TableHead className="hidden xl:table-cell">Visitor</TableHead>
               </TableRow>
             </TableHeader>
@@ -584,14 +704,28 @@ export async function RecentConversionsCard({ site }: { site: OwnedSite }) {
                     >
                       {row.pathname}
                     </TableCell>
+                    <TableCell
+                      className="hidden max-w-44 align-top lg:table-cell"
+                      title={trafficSourceText(row.source, row.channel)}
+                    >
+                      <span className="flex flex-col">
+                        <span className="truncate">{sourceLabel(row.source, row.channel)}</span>
+                        {row.channel && sourceLabel(row.source, row.channel) !== channelLabel(row.channel) && (
+                          <span className="truncate text-xs text-muted-foreground">
+                            {channelLabel(row.channel)}
+                          </span>
+                        )}
+                      </span>
+                    </TableCell>
                     <TableCell className="hidden align-top xl:table-cell">
                       <span className="flex items-center gap-2 text-muted-foreground">
                         <DeviceIcon className="size-4 shrink-0" aria-label={row.device ?? "desktop"} />
-                        <span className="max-w-36 truncate">
-                          {row.country
-                            ? [row.city, countryName(row.country)].filter(Boolean).join(", ")
-                            : "Unknown location"}
-                        </span>
+                        <VisitorLocation
+                          country={row.country}
+                          city={row.city}
+                          unknown="Unknown location"
+                          textClassName="max-w-36"
+                        />
                       </span>
                     </TableCell>
                   </TableRow>

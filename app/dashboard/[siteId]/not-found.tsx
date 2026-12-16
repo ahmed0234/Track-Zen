@@ -24,7 +24,7 @@ export default function SiteNotFound() {
           Website not found
         </EmptyTitle>
         <EmptyDescription>
-          This website doesn&apos;t exist, or it isn&apos;t in your account.
+          This website doesn&apos;t exist, or it isn&apos;t in this workspace. Use the workspace switcher to see websites in your other workspaces.
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent>

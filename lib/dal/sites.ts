@@ -1,20 +1,21 @@
 import "server-only";
 
-import { auth } from "@clerk/nextjs/server";
 import { and, asc, eq } from "drizzle-orm";
 import { cacheLife, cacheTag } from "next/cache";
 
 import { sites, type Site } from "@/db/schema";
 import { cacheTags } from "@/lib/cache-tags";
 import { getDb } from "@/lib/db";
+import { getActiveWorkspace } from "@/lib/dal/workspaces";
 
-// Data Access Layer for sites. The exported functions resolve the signed-in
-// user themselves, so a caller can never ask for another user's data. The
-// cached readers they call are deliberately not exported.
+// Data Access Layer for sites. The exported functions resolve the active
+// workspace themselves (from the signed session), so a caller can never ask
+// for another workspace's sites. The cached readers they call are
+// deliberately not exported.
 
 declare const owned: unique symbol;
 
-// A site already checked to belong to the signed-in user. Analytics readers
+// A site already checked to belong to the active workspace. Analytics readers
 // only accept this type, so they can't be called on an unchecked site ID.
 export type OwnedSite = Site & { readonly [owned]: true };
 
@@ -25,46 +26,41 @@ export function isUuid(value: string): boolean {
   return UUID.test(value);
 }
 
-// Redirects signed-out users to sign-in.
-export async function requireUserId(): Promise<string> {
-  const { userId } = await auth.protect();
-  return userId;
+// The active workspace's sites. Redirects signed-out users to sign-in.
+export async function getWorkspaceSites(): Promise<OwnedSite[]> {
+  const workspace = await getActiveWorkspace();
+  return (await sitesInWorkspace(workspace.id)) as OwnedSite[];
 }
 
-export async function getMySites(): Promise<OwnedSite[]> {
-  const userId = await requireUserId();
-  return (await sitesByOwner(userId)) as OwnedSite[];
-}
-
-// Returns null when the site doesn't exist or belongs to someone else. Pages
-// turn both into a 404, so they don't reveal which IDs exist.
-export async function getMySite(siteId: string): Promise<OwnedSite | null> {
+// Returns null when the site doesn't exist or belongs to another workspace.
+// Pages turn both into a 404, so they don't reveal which IDs exist.
+export async function getWorkspaceSite(siteId: string): Promise<OwnedSite | null> {
   if (!isUuid(siteId)) return null;
-  const userId = await requireUserId();
-  return (await siteByOwner(userId, siteId)) as OwnedSite | null;
+  const workspace = await getActiveWorkspace();
+  return (await siteInWorkspace(workspace.id, siteId)) as OwnedSite | null;
 }
 
-async function sitesByOwner(userId: string): Promise<Site[]> {
+async function sitesInWorkspace(workspaceId: string): Promise<Site[]> {
   "use cache";
-  cacheTag(cacheTags.userSites(userId));
+  cacheTag(cacheTags.workspaceSites(workspaceId));
   cacheLife("hours");
 
   return getDb()
     .select()
     .from(sites)
-    .where(eq(sites.ownerId, userId))
+    .where(eq(sites.workspaceId, workspaceId))
     .orderBy(asc(sites.createdAt));
 }
 
-async function siteByOwner(userId: string, siteId: string): Promise<Site | null> {
+async function siteInWorkspace(workspaceId: string, siteId: string): Promise<Site | null> {
   "use cache";
-  cacheTag(cacheTags.site(siteId), cacheTags.userSites(userId));
+  cacheTag(cacheTags.site(siteId), cacheTags.workspaceSites(workspaceId));
   cacheLife("hours");
 
   const [site] = await getDb()
     .select()
     .from(sites)
-    .where(and(eq(sites.id, siteId), eq(sites.ownerId, userId)))
+    .where(and(eq(sites.id, siteId), eq(sites.workspaceId, workspaceId)))
     .limit(1);
   return site ?? null;
 }

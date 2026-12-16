@@ -12,10 +12,12 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toaster } from "@/components/ui/toast";
 import { UserMenu } from "@/components/user-menu";
-import { getMySites } from "@/lib/dal/sites";
+import { getWorkspaceSites } from "@/lib/dal/sites";
+import { can, getActiveWorkspace, getWorkspaceName } from "@/lib/dal/workspaces";
 
 // App shell for every dashboard page. Everything here is static except the
-// site switcher, which streams in once the user's sites are loaded.
+// site switcher, which streams in once the active workspace's sites are
+// loaded, and the workspace switcher, which renders in the browser.
 export default function DashboardLayout({ children }: LayoutProps<"/dashboard">) {
   return (
     <SidebarProvider>
@@ -42,9 +44,16 @@ export default function DashboardLayout({ children }: LayoutProps<"/dashboard">)
 }
 
 async function SiteSwitcherLoader() {
-  const sites = await getMySites();
+  const workspace = await getActiveWorkspace();
+  const [sites, workspaceName] = await Promise.all([
+    getWorkspaceSites(),
+    getWorkspaceName(workspace),
+  ]);
   return (
     <SiteSwitcher
+      // Null for the personal workspace.
+      workspaceName={workspace.orgId ? workspaceName : null}
+      canAddSites={can(workspace, "sites:manage")}
       sites={sites.map(({ id, name, domain, trackPageviews, trackConversions }) => ({
         id,
         name,

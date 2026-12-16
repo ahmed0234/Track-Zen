@@ -12,18 +12,41 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
-import { getMySites } from "@/lib/dal/sites";
+import { getWorkspaceSites } from "@/lib/dal/sites";
+import { can, getActiveWorkspace, getWorkspaceName } from "@/lib/dal/workspaces";
 
 export const metadata: Metadata = {
   title: "Dashboard",
 };
 
-// Entry point after sign-in: opens the first website, or onboarding for a new
-// account. Protected through getMySites (auth.protect); the loading.tsx next
-// to it provides the Suspense boundary Cache Components needs.
+// Entry point after sign-in and after switching workspaces: opens the active
+// workspace's first website, or onboarding when it has none. Protected
+// through getActiveWorkspace (auth.protect); the loading.tsx next to it
+// provides the Suspense boundary Cache Components needs.
 export default async function DashboardPage() {
-  const sites = await getMySites();
+  const workspace = await getActiveWorkspace();
+  const sites = await getWorkspaceSites();
   if (sites.length > 0) redirect(`/dashboard/${sites[0].id}`);
+
+  if (!can(workspace, "sites:manage")) {
+    const name = await getWorkspaceName(workspace);
+    return (
+      <Empty className="my-auto rounded-3xl border bg-card/60 py-16 shadow-card backdrop-blur-sm">
+        <EmptyHeader>
+          <EmptyMedia className="mb-3 flex size-14 items-center justify-center rounded-2xl bg-linear-to-br from-primary to-chart-3 text-primary-foreground shadow-card">
+            <Globe className="size-7" />
+          </EmptyMedia>
+          <EmptyTitle className="font-heading text-2xl font-bold">
+            No websites in {name} yet
+          </EmptyTitle>
+          <EmptyDescription className="text-base">
+            Websites the workspace&apos;s owner or admins add show up here, with
+            all of their analytics.
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    );
+  }
 
   return (
     <Empty className="my-auto rounded-3xl border bg-card/60 py-16 shadow-card backdrop-blur-sm">
@@ -32,7 +55,9 @@ export default async function DashboardPage() {
           <Globe className="size-7" />
         </EmptyMedia>
         <EmptyTitle className="font-heading text-2xl font-bold">
-          Add your first website
+          {workspace.kind === "personal"
+            ? "Add your first website"
+            : `Add ${await getWorkspaceName(workspace)}'s first website`}
         </EmptyTitle>
         <EmptyDescription className="text-base">
           Register a website to get its tracking snippet. Once it&apos;s

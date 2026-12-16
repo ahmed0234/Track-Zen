@@ -24,9 +24,17 @@ export type SwitcherSite = {
   trackingEnabled: boolean;
 };
 
-// Switches between the user's websites, staying on the same page (overview,
-// conversions or settings) and keeping the selected date range.
-export function SiteSwitcher({ sites }: { sites: SwitcherSite[] }) {
+// Switches between the active workspace's websites, staying on the same page
+// (overview, conversions or settings) and keeping the selected date range.
+export function SiteSwitcher({
+  sites,
+  workspaceName,
+  canAddSites,
+}: {
+  sites: SwitcherSite[];
+  workspaceName: string | null;
+  canAddSites: boolean;
+}) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const currentId = siteIdFromPath(pathname);
@@ -73,7 +81,12 @@ export function SiteSwitcher({ sites }: { sites: SwitcherSite[] }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-72">
         <DropdownMenuGroup>
-          <DropdownMenuLabel>Your websites</DropdownMenuLabel>
+          <DropdownMenuLabel className="truncate">
+            {workspaceName ? `${workspaceName} websites` : "Your websites"}
+          </DropdownMenuLabel>
+          {sites.length === 0 && (
+            <p className="px-1.5 py-1 text-sm text-muted-foreground">No websites yet.</p>
+          )}
           {sites.map((site) => (
             <DropdownMenuItem
               key={site.id}
@@ -92,13 +105,17 @@ export function SiteSwitcher({ sites }: { sites: SwitcherSite[] }) {
             </DropdownMenuItem>
           ))}
         </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          <DropdownMenuItem render={<Link href="/dashboard/new" />}>
-            <Plus />
-            Add website
-          </DropdownMenuItem>
-        </DropdownMenuGroup>
+        {canAddSites && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuItem render={<Link href="/dashboard/new" />}>
+                <Plus />
+                Add website
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

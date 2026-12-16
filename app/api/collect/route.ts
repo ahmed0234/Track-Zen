@@ -1,8 +1,14 @@
 import { geolocation, ipAddress } from "@vercel/functions";
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { connection } from "next/server";
 
 import { conversionKind, elementPlacement, events } from "@/db/schema";
+import {
+  classify,
+  DIRECT,
+  externalReferrerHost,
+  type Attribution,
+} from "@/lib/analytics/attribution";
 import {
   cleanSelector,
   cleanTarget,
@@ -20,7 +26,7 @@ import {
 import { visitorIdFor } from "@/lib/analytics/visitor";
 import { getSiteForCollect } from "@/lib/dal/tracking";
 import { getDb } from "@/lib/db";
-import { hostnameMatchesDomain, stripWww } from "@/lib/domain";
+import { hostnameMatchesDomain } from "@/lib/domain";
 import { isTrackingId } from "@/lib/tracking-id";
 
 // Public ingestion endpoint for /t.js. It is called from customers' websites,
@@ -29,8 +35,9 @@ import { isTrackingId } from "@/lib/tracking-id";
 // it the account, is always resolved here from the tracking ID.
 //
 // GET  ?id=<tracking ID>  which kinds of data the site collects (see GET).
-// POST                    one event: a page view, a CTA click or a form
-//                         submission.
+// POST                    one event: a page view, a page view's engagement
+//                         report (time and scroll depth), a CTA click or a
+//                         form submission.
 //
 // POST responses: 202 recorded, 204 ignored (reason in x-trackzen-ignored),
 // 400 malformed, 413 too large. Ignored hits never error, so a disabled or
@@ -66,7 +73,8 @@ export function OPTIONS() {
 }
 
 // The site's collection switches, read by t.js before it sends anything:
-// { "p": page views, "c": CTA clicks and form submissions }. Unknown IDs get
+// { "p": page views and their engagement, "c": CTA clicks and form
+// submissions }. Unknown IDs get
 // both off. Browsers cache the answer for 5 minutes, so a site with several
 // pages asks once; a switch change reaches open browsers within that time,
 // and POST enforces it immediately anyway.
@@ -97,18 +105,45 @@ type Conversion = {
   selector: string | null;
 };
 
+// A page view's engagement so far (cumulative; see db/schema.ts).
+type Engagement = {
+  engagedMs: number;
+  scrollDepth: number;
+};
+
+const SCROLL_MILESTONES = [0, 25, 50, 75, 100];
+const MAX_ENGAGED_MS = 3_600_000;
+
 type Payload = {
   t: string;
   u: URL;
   r: string | null;
   w: number | undefined;
+  // The page view's random key (page views and engagement reports). Absent
+  // from scripts older than engagement tracking.
+  i: string | null;
+  // Page views: whether it's the entry (first page view of a page load).
+  // Undefined from scripts older than attribution (cached for up to a day).
+  n: boolean | undefined;
+  // The page load's landing campaign parameters (a query string), sent with
+  // entries and conversions. Undefined from older scripts.
+  q: string | undefined;
   // Absent for page views.
   conversion: Conversion | null;
+  // Engagement reports only.
+  engagement: Engagement | null;
 };
+
+function parseEngagement(data: Record<string, unknown>): Engagement | false {
+  const { m, d } = data;
+  if (typeof m !== "number" || !Number.isFinite(m) || m < 0) return false;
+  if (typeof d !== "number" || !SCROLL_MILESTONES.includes(d)) return false;
+  return { engagedMs: Math.min(Math.round(m), MAX_ENGAGED_MS), scrollDepth: d };
+}
 
 function parseConversion(data: Record<string, unknown>): Conversion | null | false {
   const { e } = data;
-  if (e === undefined || e === "p") return null;
+  if (e === undefined || e === "p" || e === "g") return null;
   if (e !== "c" && e !== "f") return false;
 
   const type: ConversionType = e === "c" ? "cta_click" : "form_submit";
@@ -138,7 +173,7 @@ function parsePayload(text: string): Payload | null {
   }
   if (typeof data !== "object" || data === null) return null;
   const record = data as Record<string, unknown>;
-  const { t, u, r, w } = record;
+  const { t, u, r, w, n, q, i } = record;
 
   if (!isTrackingId(t) || typeof u !== "string" || u.length > 2048) return null;
   let url: URL;
@@ -151,6 +186,10 @@ function parsePayload(text: string): Payload | null {
 
   const conversion = parseConversion(record);
   if (conversion === false) return null;
+  const pageKey = typeof i === "string" && /^[a-z0-9]{8,32}$/.test(i) ? i : null;
+  const engagement = record.e === "g" ? parseEngagement(record) : null;
+  // An engagement report means nothing without its page view's key.
+  if (engagement === false || (engagement && !pageKey)) return null;
 
   return {
     t,
@@ -160,23 +199,84 @@ function parsePayload(text: string): Payload | null {
       typeof w === "number" && Number.isFinite(w) && w > 0 && w < 20_000
         ? Math.round(w)
         : undefined,
+    n: n === 1 ? true : n === 0 ? false : undefined,
+    q: typeof q === "string" && q.length <= 1200 ? q : undefined,
+    i: pageKey,
     conversion,
+    engagement,
   };
 }
 
-// The referrer's host, or null for direct traffic and links within the site.
-function externalReferrer(referrer: string | null, page: URL): string | null {
-  if (!referrer) return null;
-  try {
-    const host = stripWww(new URL(referrer).hostname.toLowerCase());
-    return host && host !== stripWww(page.hostname.toLowerCase()) ? host : null;
-  } catch {
-    return null;
-  }
+function landingParams(payload: Payload): URLSearchParams {
+  return payload.q !== undefined
+    ? new URLSearchParams(payload.q)
+    : payload.u.searchParams;
 }
 
-const param = (url: URL, name: string) =>
-  url.searchParams.get(name)?.trim().slice(0, 100) || null;
+// A page view's attribution: set for entries, null for later page views of
+// the same visit (their visit already has its entry).
+function pageviewAttribution(payload: Payload, domain: string): Attribution | null {
+  // A later page view of a single-page app.
+  if (payload.n === false) return null;
+  const referrerHost = externalReferrerHost(payload.r, payload.u.hostname, domain);
+  const found = classify(landingParams(payload), referrerHost);
+  if (found) return found;
+  // No source. A page load nothing referred is a direct visit. One referred
+  // by the site itself (the next page of a multi-page site) continues the
+  // visit. Older scripts don't mark entries, so their page views without a
+  // source stay unattributed.
+  return payload.n === true && !payload.r ? DIRECT : null;
+}
+
+// The visitor's latest entry today that wasn't direct, else a direct one.
+// Visitor IDs change every day, so this never reaches past today.
+async function latestEntry(siteId: string, visitorId: string): Promise<Attribution | null> {
+  const [row] = await getDb()
+    .select({
+      channel: events.channel,
+      source: events.source,
+      clickId: events.clickId,
+      referrerHost: events.referrerHost,
+      utmSource: events.utmSource,
+      utmMedium: events.utmMedium,
+      utmCampaign: events.utmCampaign,
+      utmContent: events.utmContent,
+      utmTerm: events.utmTerm,
+    })
+    .from(events)
+    .where(
+      and(
+        eq(events.siteId, siteId),
+        eq(events.visitorId, visitorId),
+        // Literal, so the planner can use the partial entries index.
+        sql`${events.type} = 'pageview' and ${events.channel} is not null`,
+      ),
+    )
+    .orderBy(sql`${events.channel} = 'direct'`, desc(events.occurredAt))
+    .limit(1);
+  return row?.channel ? { ...row, channel: row.channel } : null;
+}
+
+// A conversion's attribution ("last non-direct touch" within the visitor's
+// day): the page load's own source if it has one; else the visitor's latest
+// entry; else direct when the page load had no referrer at all. Otherwise
+// (reached from within the site, but no entry was recorded, e.g. page views
+// are off) the source is unknown and stays null rather than being guessed.
+async function conversionAttribution(
+  payload: Payload,
+  domain: string,
+  siteId: string,
+  visitorId: string,
+): Promise<Attribution | null> {
+  if (payload.q !== undefined) {
+    const referrerHost = externalReferrerHost(payload.r, payload.u.hostname, domain);
+    const own = classify(new URLSearchParams(payload.q), referrerHost);
+    if (own) return own;
+  }
+  const entry = await latestEntry(siteId, visitorId);
+  if (entry) return entry;
+  return payload.q !== undefined && !payload.r ? DIRECT : null;
+}
 
 async function isDuplicate(
   siteId: string,
@@ -190,8 +290,9 @@ async function isDuplicate(
     .where(
       and(
         eq(events.siteId, siteId),
-        // Literal, so the planner can use the partial conversions index.
-        sql`${events.type} <> 'pageview'`,
+        // Literal, so the planner can use the partial index for CTA clicks
+        // and form submissions.
+        sql`${events.type} in ('cta_click', 'form_submit')`,
         gt(
           events.occurredAt,
           sql`now() - make_interval(secs => ${DUPLICATE_WINDOW_SECONDS})`,
@@ -217,7 +318,7 @@ export async function POST(request: Request) {
 
   const payload = parsePayload(text);
   if (!payload) return reply(400);
-  const { conversion } = payload;
+  const { conversion, engagement } = payload;
 
   const userAgent = request.headers.get("user-agent") ?? "";
   if (isBot(userAgent)) return ignored("bot");
@@ -225,6 +326,7 @@ export async function POST(request: Request) {
   const site = await getSiteForCollect(payload.t);
   if (!site) return ignored("unknown-site");
   // Each kind of data has its own switch; one never affects the other.
+  // Engagement belongs to page views.
   if (conversion ? !site.trackConversions : !site.trackPageviews) {
     return ignored(conversion ? "conversions-disabled" : "pageviews-disabled");
   }
@@ -246,24 +348,33 @@ export async function POST(request: Request) {
     if (conversion && (await isDuplicate(site.id, visitorId, pathname, conversion))) {
       return ignored("duplicate");
     }
+    // Engagement reports aren't visits: they belong to their page view,
+    // whose session carries the attribution.
+    const attribution = engagement
+      ? null
+      : conversion
+        ? await conversionAttribution(payload, site.domain, site.id, visitorId)
+        : pageviewAttribution(payload, site.domain);
 
     await getDb()
       .insert(events)
       .values({
         siteId: site.id,
-        type: conversion?.type ?? "pageview",
+        type: conversion?.type ?? (engagement ? "engagement" : "pageview"),
         visitorId,
         hostname: payload.u.hostname.toLowerCase(),
         pathname,
-        referrerHost: externalReferrer(payload.r, payload.u),
-        utmSource: param(payload.u, "utm_source"),
-        utmMedium: param(payload.u, "utm_medium"),
-        utmCampaign: param(payload.u, "utm_campaign"),
+        ...attribution,
         country: country && /^[A-Z]{2}$/.test(country) ? country : null,
         region: geo.countryRegion?.slice(0, 100) ?? null,
         city: geo.city?.slice(0, 100) ?? null,
         device: deviceFromWidth(payload.w, userAgent),
         ...parseUserAgent(userAgent),
+        pageKey: conversion ? null : payload.i,
+        ...(engagement && {
+          engagedMs: engagement.engagedMs,
+          scrollDepth: engagement.scrollDepth,
+        }),
         ...(conversion && {
           conversionKind: conversion.kind,
           elementLabel: conversion.label,

@@ -4,6 +4,8 @@ import { notFound } from "next/navigation";
 
 import {
   ActionsCard,
+  ConversionCampaignsCard,
+  ConversionSourcesCard,
   ConversionNotice,
   ConversionStatCards,
   ConversionsTrendCard,
@@ -19,10 +21,16 @@ import {
 } from "@/components/dashboard/overview";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { RangeSelect } from "@/components/dashboard/range-select";
+import {
+  FilterNotice,
+  TrafficFilterSelect,
+  TrafficFilterSkeleton,
+} from "@/components/dashboard/traffic-filter";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { filterKey, parseFilter } from "@/lib/analytics/filter";
 import { parseRange } from "@/lib/analytics/ranges";
-import { getMySite } from "@/lib/dal/sites";
+import { getWorkspaceSite } from "@/lib/dal/sites";
 
 export const metadata: Metadata = {
   title: "Conversions",
@@ -47,9 +55,12 @@ async function SiteConversions({
 }: Pick<PageProps<"/dashboard/[siteId]/conversions">, "params" | "searchParams">) {
   const { siteId } = await params;
   // Checks the session (redirects to sign-in) and ownership (404 otherwise).
-  const site = await getMySite(siteId);
+  const site = await getWorkspaceSite(siteId);
   if (!site) notFound();
-  const range = parseRange((await searchParams).range);
+  const query = await searchParams;
+  const range = parseRange(query.range);
+  const filter = parseFilter(query);
+  const props = { site, range, filter };
 
   return (
     <div className="flex flex-col gap-6">
@@ -57,7 +68,7 @@ async function SiteConversions({
         title="Conversions"
         description={
           <span className="flex flex-wrap items-center gap-2">
-            CTA clicks and form submissions on{" "}
+            Form submissions and CTA clicks on{" "}
             <span className="font-medium text-foreground">{site.domain}</span>
             {site.trackConversions ? (
               <Badge variant="secondary" className="gap-1.5 text-success">
@@ -69,42 +80,66 @@ async function SiteConversions({
             )}
           </span>
         }
-        actions={<RangeSelect value={range} />}
+        actions={
+          <>
+            <Suspense key={filterKey(filter)} fallback={<TrafficFilterSkeleton />}>
+              <TrafficFilterSelect site={site} range={range} filter={filter} />
+            </Suspense>
+            <RangeSelect value={range} filter={filter} />
+          </>
+        }
       />
 
       <Suspense fallback={null}>
         <ConversionNotice site={site} />
       </Suspense>
 
+      {filter && (
+        <FilterNotice
+          filter={filter}
+          range={range}
+          note="Conversions and CTA clicks by the source they were credited to."
+        />
+      )}
+
       <section
         aria-label="Key metrics"
         className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4"
       >
         <Suspense fallback={<StatCardsSkeleton />}>
-          <ConversionStatCards site={site} range={range} />
+          <ConversionStatCards {...props} />
         </Suspense>
       </section>
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Suspense fallback={<TrafficCardSkeleton />}>
-          <ConversionsTrendCard site={site} range={range} />
+          <ConversionsTrendCard {...props} />
         </Suspense>
         <Suspense fallback={<ListCardSkeleton rows={4} />}>
-          <PlacementsCard site={site} range={range} />
+          <PlacementsCard {...props} />
         </Suspense>
       </div>
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         <Suspense fallback={<ListCardSkeleton />}>
-          <TopCtasCard site={site} range={range} />
+          <TopFormsCard {...props} />
         </Suspense>
         <Suspense fallback={<ListCardSkeleton />}>
-          <TopFormsCard site={site} range={range} />
+          <TopCtasCard {...props} />
         </Suspense>
         <Suspense fallback={<ListCardSkeleton className="md:col-span-2 xl:col-span-1" />}>
           <div className="md:col-span-2 xl:col-span-1 [&>*]:h-full">
-            <ActionsCard site={site} range={range} />
+            <ActionsCard {...props} />
           </div>
+        </Suspense>
+      </div>
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <Suspense fallback={<ListCardSkeleton />}>
+          <ConversionSourcesCard {...props} />
+        </Suspense>
+        <Suspense fallback={<ListCardSkeleton />}>
+          <ConversionCampaignsCard {...props} />
         </Suspense>
       </div>
 

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, countDistinct, desc, eq, gte, isNotNull, lt, sql } from "drizzle-orm";
+import { and, countDistinct, desc, eq, gte, isNotNull, isNull, lt, sql, type SQL } from "drizzle-orm";
 
 import { events } from "@/db/schema";
 import type {
@@ -8,6 +8,8 @@ import type {
   ConversionType,
   ElementPlacement,
 } from "@/lib/analytics/conversions";
+import type { Channel } from "@/lib/analytics/attribution";
+import type { TrafficFilter } from "@/lib/analytics/filter";
 import { RANGES, type RangeKey } from "@/lib/analytics/ranges";
 import {
   bucketKeys,
@@ -20,37 +22,65 @@ import {
 import type { OwnedSite } from "@/lib/dal/sites";
 import { getDb } from "@/lib/db";
 
-// Conversion analytics (CTA clicks and form submissions) for one site. Same
-// rules as lib/dal/analytics.ts: exported readers take an OwnedSite, and the
+// Conversion and CTA analytics for one site. Same rules as
+// lib/dal/analytics.ts: exported readers take an OwnedSite, and the
 // 'use cache' readers they call are keyed on the site's data version, so the
 // numbers are never stale. Recent events are live and uncached.
 //
-// Every query filters on `type <> 'pageview'` as a literal, which lets
-// Postgres use the partial index `events_site_conversion_time_idx` instead of
-// scanning page views.
+// Only successful form submissions are conversions. CTA clicks (Call now,
+// Book now…) are engagement: reported next to conversions, never added to
+// them, never in the conversion rate.
+//
+// Every query filters on `type in ('cta_click', 'form_submit')` as a literal,
+// which lets Postgres use the partial index `events_site_action_time_idx`
+// instead of scanning page views and engagement reports.
 
-const isConversion = (siteId: string) =>
-  and(eq(events.siteId, siteId), sql`${events.type} <> 'pageview'`);
+const isAction = (siteId: string) =>
+  and(eq(events.siteId, siteId), sql`${events.type} in ('cta_click', 'form_submit')`);
 
-function inRange({ siteId, range, timezone }: StatsKey) {
-  return and(isConversion(siteId), gte(events.occurredAt, rangeStart(range, timezone)));
+// Clicks and submissions carry their own attribution (set on ingestion), so
+// the traffic filter applies to their columns directly.
+export function attributedTo(filter: TrafficFilter | null): SQL | undefined {
+  if (!filter) return undefined;
+  return and(
+    filter.channel === "unknown"
+      ? isNull(events.channel)
+      : filter.channel
+        ? eq(events.channel, filter.channel)
+        : undefined,
+    filter.source ? eq(events.source, filter.source) : undefined,
+  );
+}
+
+function inRange({ siteId, range, timezone, filter }: StatsKey) {
+  return and(
+    isAction(siteId),
+    gte(events.occurredAt, rangeStart(range, timezone)),
+    attributedTo(filter),
+  );
 }
 
 const clicks = () =>
   sql<number>`count(*) filter (where ${events.type} = 'cta_click')`.mapWith(Number);
 const forms = () =>
   sql<number>`count(*) filter (where ${events.type} = 'form_submit')`.mapWith(Number);
+// Distinct visitors with at least one (successful) form submission.
+const converters = () =>
+  sql<number>`count(distinct ${events.visitorId}) filter (where ${events.type} = 'form_submit')`.mapWith(Number);
 
 // ---------------------------------------------------------------------------
 // Overview: totals, change vs the previous period, and the time series.
 
 export type ConversionTotals = {
+  // CTA clicks (engagement, not conversions).
   clicks: number;
+  // Successful form submissions: the conversions.
   forms: number;
-  // Distinct visitors who converted at least once. Visitor IDs rotate daily
-  // (see lib/analytics/visitor.ts), so over several days this is approximate,
-  // in the same way as the page-view visitor count it is compared with.
-  visitors: number;
+  // Distinct visitors with at least one form submission. Visitor IDs rotate
+  // daily (see lib/analytics/visitor.ts), so over several days this is
+  // approximate, in the same way as the page-view visitor count it is
+  // compared with.
+  converters: number;
 };
 
 export type ConversionPoint = {
@@ -67,20 +97,24 @@ export type ConversionOverview = {
   series: ConversionPoint[];
 };
 
-export async function getConversionOverview(site: OwnedSite, range: RangeKey) {
-  return conversionOverview(await statsKey(site, range));
+export async function getConversionOverview(
+  site: OwnedSite,
+  range: RangeKey,
+  filter: TrafficFilter | null = null,
+) {
+  return conversionOverview(await statsKey(site, range, filter));
 }
 
 async function conversionOverview(key: StatsKey): Promise<ConversionOverview> {
   "use cache";
   cacheStats(key.siteId);
 
-  const { siteId, range, timezone } = key;
+  const { siteId, range, timezone, filter } = key;
   const db = getDb();
   const totals = {
     clicks: clicks(),
     forms: forms(),
-    visitors: countDistinct(events.visitorId),
+    converters: converters(),
   };
   const format = RANGES[range].unit === "hour" ? 'YYYY-MM-DD"T"HH24' : "YYYY-MM-DD";
   const bucket = sql<string>`to_char(${events.occurredAt} at time zone ${timezone}, ${format})`;
@@ -92,9 +126,10 @@ async function conversionOverview(key: StatsKey): Promise<ConversionOverview> {
       .from(events)
       .where(
         and(
-          isConversion(siteId),
+          isAction(siteId),
           gte(events.occurredAt, rangeStart(range, timezone, 2)),
           lt(events.occurredAt, rangeStart(range, timezone)),
+          attributedTo(filter),
         ),
       ),
     db
@@ -141,10 +176,18 @@ export type ConversionBreakdowns = {
   placements: SplitRow<ElementPlacement>[];
   kinds: SplitRow<ConversionKind>[];
   pages: SplitRow<string>[];
+  // By the attributed traffic source. A null channel is unknown.
+  sources: (SplitRow<string | null> & { channel: Channel | null })[];
+  channels: SplitRow<Channel | null>[];
+  campaigns: SplitRow<string>[];
 };
 
-export async function getConversionBreakdowns(site: OwnedSite, range: RangeKey) {
-  return conversionBreakdowns(await statsKey(site, range));
+export async function getConversionBreakdowns(
+  site: OwnedSite,
+  range: RangeKey,
+  filter: TrafficFilter | null = null,
+) {
+  return conversionBreakdowns(await statsKey(site, range, filter));
 }
 
 async function conversionBreakdowns(key: StatsKey): Promise<ConversionBreakdowns> {
@@ -153,8 +196,10 @@ async function conversionBreakdowns(key: StatsKey): Promise<ConversionBreakdowns
 
   const db = getDb();
   const total = sql<number>`count(*)`.mapWith(Number);
+  // Mixed lists rank conversions first; clicks only break ties.
+  const ranked = [desc(forms()), desc(clicks())];
 
-  const [ctas, topForms, placements, kinds, pages] = await Promise.all([
+  const [ctas, topForms, placements, kinds, pages, sources, channels, campaigns] = await Promise.all([
     db
       .select({
         label: sql<string>`${events.elementLabel}`,
@@ -203,7 +248,7 @@ async function conversionBreakdowns(key: StatsKey): Promise<ConversionBreakdowns
       .from(events)
       .where(and(inRange(key), isNotNull(events.conversionKind)))
       .groupBy(events.conversionKind)
-      .orderBy(desc(total)),
+      .orderBy(...ranked),
     db
       .select({
         value: events.pathname,
@@ -213,7 +258,32 @@ async function conversionBreakdowns(key: StatsKey): Promise<ConversionBreakdowns
       .from(events)
       .where(inRange(key))
       .groupBy(events.pathname)
-      .orderBy(desc(total), events.pathname)
+      .orderBy(...ranked, events.pathname)
+      .limit(8),
+    db
+      .select({
+        value: events.source,
+        channel: sql<Channel | null>`${events.channel}`,
+        clicks: clicks(),
+        forms: forms(),
+      })
+      .from(events)
+      .where(inRange(key))
+      .groupBy(events.source, events.channel)
+      .orderBy(...ranked, events.source)
+      .limit(8),
+    db
+      .select({ value: sql<Channel | null>`${events.channel}`, clicks: clicks(), forms: forms() })
+      .from(events)
+      .where(inRange(key))
+      .groupBy(events.channel)
+      .orderBy(...ranked, events.channel),
+    db
+      .select({ value: sql<string>`${events.utmCampaign}`, clicks: clicks(), forms: forms() })
+      .from(events)
+      .where(and(inRange(key), isNotNull(events.utmCampaign)))
+      .groupBy(events.utmCampaign)
+      .orderBy(...ranked, events.utmCampaign)
       .limit(8),
   ]);
 
@@ -223,6 +293,9 @@ async function conversionBreakdowns(key: StatsKey): Promise<ConversionBreakdowns
     placements,
     kinds,
     pages,
+    sources,
+    channels,
+    campaigns,
   };
 }
 
@@ -242,6 +315,9 @@ export type RecentConversion = {
   country: string | null;
   city: string | null;
   device: "desktop" | "mobile" | "tablet" | null;
+  // Attributed on ingestion; a null channel is unknown.
+  source: string | null;
+  channel: Channel | null;
 };
 
 export async function getRecentConversions(
@@ -262,19 +338,22 @@ export async function getRecentConversions(
       country: events.country,
       city: events.city,
       device: events.device,
+      source: events.source,
+      channel: events.channel,
     })
     .from(events)
-    .where(isConversion(site.id))
+    .where(isAction(site.id))
     .orderBy(desc(events.occurredAt))
     .limit(limit);
   return rows.map((row) => ({ ...row, type: row.type as ConversionType }));
 }
 
-export async function hasConversions(site: OwnedSite): Promise<boolean> {
+// Whether any CTA click or form submission was recorded.
+export async function hasActions(site: OwnedSite): Promise<boolean> {
   const [row] = await getDb()
     .select({ id: events.id })
     .from(events)
-    .where(isConversion(site.id))
+    .where(isAction(site.id))
     .limit(1);
   return row !== undefined;
 }
