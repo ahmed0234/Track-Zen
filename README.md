@@ -521,14 +521,34 @@ _Status as of 2026-12-17._ Everything below is built and was verified as
 described; nothing is committed since `269de14` (conversions), and the
 workspaces and engagement work is **not deployed** (see open task 2).
 
+- **Dashboard redesign** (2026-12-18): dark-first violet palette with the
+  logo's crimson as one "signal" accent (violet into crimson: active nav, the
+  traffic line, upgrade buttons, current plan, purchase success); raised,
+  lit-from-above surfaces (`shadow-card`, `shadow-float`), `rounded-2xl`
+  cards and `rounded-3xl` page header panels; a plan card in the sidebar
+  (plan, website usage, upgrade); plain-language explanations on every
+  overview metric (`InfoTip`); website switcher with live/paused dots (and
+  switching from Sources now stays on Sources); billing page with usage
+  meters, limit-first plan cards and a comparison table; a success screen
+  after purchase; and a full-screen "plan limit" screen on Add website
+  (`components/dashboard/plan-limit.tsx`: a CSS/SVG 3D scene, benefits
+  computed from `lib/plans.ts`, cases for Free, team workspaces, Starter/Pro
+  and Business, owner or not; checked in screenshots in both themes and at
+  375px). Verified: type-check, lint, and every dashboard route
+  rendering under `next dev` without errors. **Not yet reviewed signed in**
+  in both themes and at mobile width.
 - **Stripe subscriptions** (2026-12-17): Free, Starter, Pro and Business
   plans per workspace, hosted Checkout, billing portal, signed webhook with
   one idempotent sync, plan limits enforced in Server Actions and the collect
   endpoint, Plan & billing page and upgrade prompts. See
   [Subscriptions](#subscriptions-stripe). Verified: type-check, lint and the
   production build, and the Stripe account's prices, lookup keys and webhook
-  endpoint through the API. **Not yet run end to end**: the migration isn't
-  applied anywhere, and the Customer Portal isn't configured (open task 1).
+  endpoint through the API. Migration applied to production on 2026-12-17;
+  with `next dev`, `/api/health/db` and `/api/collect` (which joins the new
+  table) answer 200, and a Free personal workspace's one website collects.
+  `app/dashboard/error.tsx` now contains a failing dashboard page inside the
+  shell (with Try again). **Not yet run end to end**: no purchase made, and
+  the Customer Portal isn't configured (open task 1).
 
 - **Landing page redesign** (2026-12-17): dark, story-led landing page at `/`
   with an interactive dashboard preview (range tabs, chart tooltip with
@@ -621,14 +641,45 @@ workspaces and engagement work is **not deployed** (see open task 2).
 
 Open tasks, roughly in priority order:
 
+**Where the 2026-12-18 session ended:** the redesign, the plan-limit screen and
+the missing-customer fix are **uncommitted**. The user has added the env vars
+in Vercel, but production still answered the webhook probe with 500, because
+env changes apply only after a new deployment. Next session:
+1. Commit and push.
+2. Confirm that an unsigned `POST /api/webhooks/stripe` on production answers
+   400, not 500.
+3. Turn on plan switching in the Stripe portal (still off).
+4. Do one 4242 test purchase on production and check that the webhook
+   deliveries show 200.
+5. Review the redesign signed in, in both themes and at phone width.
+
 1. **Finish and ship Stripe subscriptions** (code done, see
    [Subscriptions](#subscriptions-stripe)):
-   - apply migration `20261217181356_workspace_billing` to production (it
-     only adds a table and an enum); deploying the code without it breaks
-     the dashboard and the collect endpoint;
-   - Stripe Dashboard: business name, Customer Portal, Smart Retries and
+   - done 2026-12-17: migration `20261217181356_workspace_billing` applied to
+     production, after the code had been pushed without it (`relation
+     "workspace_billing" does not exist` in the dashboard). Apply migrations
+     before pushing code that needs them; `/api/health/db` now reads
+     `workspace_billing` too, so a missing migration answers 503 there;
+   - production-readiness review 2026-12-18 (test mode): Checkout sessions
+     for all three plans (amounts 399/599/1000), purchase, upgrade, renewal,
+     failed renewal (`past_due` keeps the plan), cancel at period end and
+     cancellation all map to the right plan, run through Stripe with a test
+     clock; the webhook rejects missing, forged, altered and replayed
+     signatures and accepts valid ones (production build); 9 of 9 migrations
+     are on production. Found and still open: **production's webhook answers
+     500 "Webhook not configured"** (`STRIPE_WEBHOOK_SECRET`, and likely
+     `STRIPE_API_KEY`, missing in Vercel), and the portal's **plan switching
+     is off** (existing subscribers can't change plan). Fixed: a Stripe
+     customer missing with the current key (a test-mode customer after the
+     switch to live keys, or one deleted in the Dashboard) used to break
+     Choose plan, Manage billing and workspace deletion; the row is now
+     forgotten and a new customer created (`isMissingCustomer`,
+     `forgetStripeCustomer`);
+   - Stripe Dashboard: portal plan switching, business name, Smart Retries and
      emails (checklist items 3 to 5);
-   - Vercel: add `STRIPE_API_KEY` and `STRIPE_WEBHOOK_SECRET`, then deploy;
+   - Vercel: add `STRIPE_API_KEY` and `STRIPE_WEBHOOK_SECRET`, then redeploy;
+     `POST /api/webhooks/stripe` without a signature must then answer 400,
+     not 500;
    - test a full purchase with `4242 4242 4242 4242`, a plan switch, a
      cancellation and a failed payment (`4000 0000 0000 0341`), and check the
      webhook deliveries in the Dashboard;
@@ -674,7 +725,7 @@ Open tasks, roughly in priority order:
 10. **Confirm the page-view rule:** one view per path (query-only changes not
    counted) was chosen during the compatibility work; revisit if a customer
    site routes by query string.
-11. Smaller items: the logo is crimson and clashes with the palette; optionally
+11. Smaller items: optionally
    exclude logged-in WordPress admins; in `next dev` only, the Settings page
    sometimes flashes back to its loading skeleton right after loading (not seen
    in production builds, cause unknown).
@@ -830,13 +881,14 @@ Use test keys everywhere, Vercel production included, until launch.
    `https://track-zen-three.vercel.app/api/webhooks/stripe` with the 6
    events, enabled.
 3. **To do:** public business name, support email and statement descriptor
-   (Settings → Business). They were empty on 2026-12-17, and Checkout needs a
-   business name.
-4. **To do:** Customer Portal (Settings → Billing → Customer portal): card
-   updates, invoices, cancel at period end, plan switching between the three
-   products (upgrades prorated, downgrades at period end), Terms and Privacy
-   links. Until it is saved once, Stripe has no portal configuration and the
-   Manage billing and plan switch buttons fail.
+   (Settings → Business). Still empty on 2026-12-18; test-mode Checkout works
+   without them, but customers see them on Checkout, receipts and card
+   statements, and live mode needs them.
+4. Partly done: the Customer Portal is saved (cards, invoices, cancel at
+   period end). **To do:** turn on plan switching between the three products,
+   with prorations invoiced immediately and downgrades at the end of the
+   period (the billing page promises both). Without it, choosing another plan
+   while subscribed only opens the portal's home page.
 5. **To do:** Billing → Subscriptions and emails: Smart Retries on, **cancel
    the subscription** after the last retry; receipts, failed-payment and
    expiring-card emails on.

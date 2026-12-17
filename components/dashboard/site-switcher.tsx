@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Check, ChevronsUpDown, Globe, Plus } from "lucide-react";
+import { cn } from "cn";
 
 import { SiteAvatar } from "@/components/dashboard/site-avatar";
 import { siteIdFromPath } from "@/components/dashboard/sidebar-nav";
@@ -39,9 +40,10 @@ export function SiteSwitcher({
   const searchParams = useSearchParams();
   const currentId = siteIdFromPath(pathname);
   const current = sites.find((site) => site.id === currentId);
-  // The sub-page after /dashboard/<id>: "", "/conversions" or "/settings".
+  // The sub-page after /dashboard/<id>: "", "/sources", "/conversions" or
+  // "/settings".
   const subpage = currentId
-    ? (pathname.match(/^\/dashboard\/[^/]+(\/(?:conversions|settings))?/)?.[1] ?? "")
+    ? (pathname.match(/^\/dashboard\/[^/]+(\/(?:sources|conversions|settings))?/)?.[1] ?? "")
     : "";
   const range = searchParams.get("range");
 
@@ -56,12 +58,15 @@ export function SiteSwitcher({
         render={
           <Button
             variant="outline"
-            className="h-10 max-w-[min(18rem,60vw)] justify-start gap-2.5 bg-card/80 pr-2 pl-1.5"
+            className="h-11 max-w-[min(19rem,60vw)] justify-start gap-2.5 rounded-xl bg-card/80 pr-2 pl-1.5 shadow-card"
           />
         }
       >
         {current ? (
-          <SiteAvatar name={current.name} />
+          <span className="relative">
+            <SiteAvatar name={current.name} />
+            <StatusDot live={current.trackingEnabled} className="absolute -right-0.5 -bottom-0.5 ring-2 ring-card" />
+          </span>
         ) : (
           <span className="flex size-7 items-center justify-center rounded-lg bg-muted text-muted-foreground">
             <Globe />
@@ -74,12 +79,15 @@ export function SiteSwitcher({
           {current && (
             <span className="w-full truncate font-sans text-xs font-normal text-muted-foreground">
               {current.domain}
+              <span className="sr-only">
+                {current.trackingEnabled ? ", tracking" : ", tracking paused"}
+              </span>
             </span>
           )}
         </span>
         <ChevronsUpDown className="ml-auto text-muted-foreground" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-72">
+      <DropdownMenuContent align="start" className="w-76">
         <DropdownMenuGroup>
           <DropdownMenuLabel className="truncate">
             {workspaceName ? `${workspaceName} websites` : "Your websites"}
@@ -96,9 +104,10 @@ export function SiteSwitcher({
               <SiteAvatar name={site.name} className="size-6 text-xs" />
               <span className="flex min-w-0 flex-1 flex-col leading-tight">
                 <span className="truncate font-medium">{site.name}</span>
-                <span className="truncate text-xs text-muted-foreground">
-                  {site.domain}
-                  {!site.trackingEnabled && " · paused"}
+                <span className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
+                  <StatusDot live={site.trackingEnabled} />
+                  <span className="truncate">{site.domain}</span>
+                  {!site.trackingEnabled && <span className="shrink-0">(paused)</span>}
                 </span>
               </span>
               {site.id === currentId && <Check className="text-primary" />}
@@ -118,5 +127,20 @@ export function SiteSwitcher({
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+// Green while the website collects data, grey when tracking is off or the
+// plan's limit paused it.
+function StatusDot({ live, className }: { live: boolean; className?: string }) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "inline-block size-2 shrink-0 rounded-full",
+        live ? "bg-success" : "bg-muted-foreground/50",
+        className,
+      )}
+    />
   );
 }

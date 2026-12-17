@@ -27,6 +27,11 @@ export function siteIdFromPath(pathname: string): string | null {
   return pathname.match(/^\/dashboard\/([0-9a-f-]{36})(?:\/|$)/i)?.[1] ?? null;
 }
 
+// Taller, rounder items; the current page gets the signal as a bar on its
+// left edge (the one bold accent in the sidebar).
+const NAV_ITEM =
+  "relative h-9 rounded-xl transition-colors data-active:font-semibold data-active:shadow-[inset_0_1px_0_oklch(1_0_0/0.08)] before:absolute before:inset-y-2 before:left-0 before:w-1 before:rounded-full before:bg-signal before:opacity-0 before:transition-opacity data-active:before:opacity-100";
+
 // Reads the URL, so the layout renders it inside <Suspense> (Cache
 // Components can't prerender URL data for dynamic routes). Shows only what
 // the user's role allows; the server enforces the same rules.
@@ -77,6 +82,7 @@ export function SidebarNav({
                 <SidebarMenuButton
                   isActive={pathname === href}
                   tooltip={label}
+                  className={NAV_ITEM}
                   render={<Link href={href} onClick={close} />}
                 >
                   <Icon />
@@ -97,6 +103,7 @@ export function SidebarNav({
                   <SidebarMenuButton
                     isActive={pathname === href}
                     tooltip={label}
+                    className={NAV_ITEM}
                     render={<Link href={href} onClick={close} />}
                   >
                     <Icon />

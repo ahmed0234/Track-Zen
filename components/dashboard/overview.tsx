@@ -25,6 +25,7 @@ import { BreakdownTabs } from "@/components/dashboard/breakdown-tabs";
 import { BarList } from "@/components/dashboard/bar-list";
 import { RefreshButton } from "@/components/dashboard/refresh-button";
 import { SiteAvatar } from "@/components/dashboard/site-avatar";
+import { InfoTip } from "@/components/dashboard/info-tip";
 import { Sparkline } from "@/components/dashboard/sparkline";
 import { TrackingSnippet } from "@/components/dashboard/tracking-snippet";
 import { TrafficChart } from "@/components/dashboard/traffic-chart";
@@ -203,35 +204,44 @@ export function Change({
   );
 }
 
+// One metric: what it is (label, plus a plain-language explanation in
+// `hint`), its value, and how it changed.
 export function StatCard({
   icon: Icon,
   label,
+  hint,
   value,
   footer,
   trend,
 }: {
   icon: LucideIcon;
   label: string;
+  hint?: string;
   value: string;
   footer: React.ReactNode;
   trend?: number[];
 }) {
   return (
     <Card>
-      <CardContent className="flex flex-col gap-3">
+      <CardContent className="flex h-full flex-col gap-4">
         <div className="flex items-center gap-2.5">
-          <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-secondary text-secondary-foreground">
-            <Icon className="size-4.5" />
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary shadow-[inset_0_1px_0_oklch(1_0_0/0.18)] ring-1 ring-primary/15">
+            <Icon className="size-4.5" aria-hidden />
           </span>
-          <span className="text-sm leading-tight text-muted-foreground">{label}</span>
+          <span className="min-w-0 truncate text-sm font-medium text-muted-foreground">{label}</span>
+          {hint && (
+            <span className="ml-auto">
+              <InfoTip label={label}>{hint}</InfoTip>
+            </span>
+          )}
         </div>
         <div className="flex items-end justify-between gap-3">
-          <p className="font-heading text-2xl leading-none font-semibold tracking-tight tabular-nums sm:text-3xl">
+          <p className="font-heading text-[1.75rem] leading-none font-semibold tracking-tight tabular-nums sm:text-[2rem]">
             {value}
           </p>
-          {trend && <Sparkline values={trend} className="hidden h-8 w-24 sm:block" />}
+          {trend && <Sparkline values={trend} className="hidden h-9 w-24 sm:block" />}
         </div>
-        {footer}
+        <div className="mt-auto">{footer}</div>
       </CardContent>
     </Card>
   );
@@ -263,6 +273,7 @@ export async function StatCards({ site, range, filter = null }: ReportProps) {
       <StatCard
         icon={Users}
         label="Visitors"
+        hint="Different people who visited your website. Counted once per day per device, without cookies."
         value={formatCount(current.visitors)}
         footer={<Change value={relativeChange(current.visitors, previous.visitors)} range={range} />}
         trend={series.map((point) => point.visitors)}
@@ -270,6 +281,7 @@ export async function StatCards({ site, range, filter = null }: ReportProps) {
       <StatCard
         icon={Layers}
         label="Sessions"
+        hint="Visits. A visit ends after 30 minutes without activity, so one person can make several."
         value={formatCount(sessions.current.sessions)}
         footer={
           <Change
@@ -281,6 +293,7 @@ export async function StatCards({ site, range, filter = null }: ReportProps) {
       <StatCard
         icon={Eye}
         label="Page views"
+        hint="How many times a page was opened, counting repeat views."
         value={formatCount(current.pageviews)}
         footer={<Change value={relativeChange(current.pageviews, previous.pageviews)} range={range} />}
         trend={series.map((point) => point.pageviews)}
@@ -288,6 +301,7 @@ export async function StatCards({ site, range, filter = null }: ReportProps) {
       <StatCard
         icon={Clock}
         label="Avg. session duration"
+        hint="How long a visit lasts on average, counting only time the page was open and in use."
         value={now.avgDurationMs === null ? "–" : formatDuration(now.avgDurationMs)}
         footer={
           now.avgDurationMs === null ? (
@@ -300,6 +314,7 @@ export async function StatCards({ site, range, filter = null }: ReportProps) {
       <StatCard
         icon={LogOut}
         label="Bounce rate"
+        hint="Visits that saw a single page for under 10 seconds and left. Lower usually means visitors found what they wanted."
         value={now.bounceRate === null ? "–" : formatPercent(now.bounceRate)}
         footer={
           now.bounceRate === null ? (
@@ -312,6 +327,7 @@ export async function StatCards({ site, range, filter = null }: ReportProps) {
       <StatCard
         icon={MousePointer2}
         label="Pages per session"
+        hint="How many pages a visit opens on average. Higher means visitors explore more of your site."
         value={now.pagesPerSession === null ? "–" : now.pagesPerSession.toFixed(2)}
         footer={
           now.pagesPerSession === null ? (
@@ -324,6 +340,7 @@ export async function StatCards({ site, range, filter = null }: ReportProps) {
       <StatCard
         icon={ClipboardCheck}
         label="Conversions"
+        hint="Forms submitted successfully, like contact, quote or booking forms. Button clicks are not counted here."
         value={formatCount(conversions.current.forms)}
         footer={
           <Note>
@@ -337,6 +354,7 @@ export async function StatCards({ site, range, filter = null }: ReportProps) {
       <StatCard
         icon={Radio}
         label="Live visitors"
+        hint="People with your website open right now (active in the last 5 minutes)."
         value={formatCount(live)}
         footer={
           <p className="flex items-center gap-1.5 text-xs text-muted-foreground">

@@ -82,7 +82,7 @@ function TrackingSwitch({
     <Field orientation="horizontal" className="items-start justify-between gap-6">
       <span
         aria-hidden
-        className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl bg-secondary text-secondary-foreground"
+        className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary shadow-[inset_0_1px_0_oklch(1_0_0/0.18)] ring-1 ring-primary/15"
       >
         <Icon className="size-4.5" />
       </span>

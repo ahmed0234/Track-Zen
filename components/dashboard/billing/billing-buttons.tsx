@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState, useTransition } from "react";
-import { CheckCircle2, CreditCard, Loader2 } from "lucide-react";
+import Link from "next/link";
+import { Check, CreditCard, Loader2 } from "lucide-react";
 
 import {
   choosePlan,
@@ -25,13 +26,18 @@ export function ChoosePlanButton({
 }: {
   plan: PaidPlanId;
   label: string;
-  variant?: "default" | "outline";
+  // "signal": the violet-into-crimson upgrade button.
+  variant?: "default" | "outline" | "signal";
 }) {
   const [pending, startTransition] = useTransition();
   return (
     <Button
-      variant={variant}
-      className="h-10 w-full"
+      variant={variant === "signal" ? "default" : variant}
+      className={
+        variant === "signal"
+          ? "h-10 w-full rounded-xl bg-signal text-white shadow-[inset_0_1px_0_oklch(1_0_0/0.25)] hover:brightness-110"
+          : "h-10 w-full rounded-xl"
+      }
       disabled={pending}
       onClick={() =>
         startTransition(async () => {
@@ -57,7 +63,7 @@ export function ManageBillingButton({
   return (
     <Button
       variant={variant}
-      className="h-10"
+      className="h-10 rounded-xl"
       disabled={pending}
       onClick={() =>
         startTransition(async () => {
@@ -112,14 +118,27 @@ export function CheckoutReturn({ sessionId }: { sessionId: string }) {
   }
   if (result.status === "active") {
     return (
-      <Alert>
-        <CheckCircle2 className="text-success" />
-        <AlertTitle>You&apos;re on the {result.plan} plan</AlertTitle>
-        <AlertDescription>
-          Thanks for subscribing. Your new limits apply now, and Stripe emails
-          your receipt.
-        </AlertDescription>
-      </Alert>
+      <div
+        role="status"
+        className="relative isolate overflow-hidden rounded-3xl bg-card px-6 py-10 text-center shadow-float ring-1 ring-foreground/8"
+      >
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(28rem_14rem_at_50%_0%,var(--glow-1),transparent_70%),radial-gradient(22rem_12rem_at_50%_110%,var(--glow-4),transparent_70%)]"
+        />
+        <span className="mx-auto flex size-16 items-center justify-center rounded-full bg-signal text-white shadow-float motion-safe:animate-in motion-safe:zoom-in-50 motion-safe:duration-500">
+          <Check className="size-8" strokeWidth={2.5} aria-hidden />
+        </span>
+        <h2 className="mt-5 text-2xl font-bold tracking-tight sm:text-3xl">
+          You&apos;re on the {result.plan} plan
+        </h2>
+        <p className="mx-auto mt-2 max-w-md text-muted-foreground">
+          Your new limits apply now. Stripe has emailed your receipt.
+        </p>
+        <Button className="mt-6 h-10 rounded-xl px-5" nativeButton={false} render={<Link href="/dashboard" />}>
+          Go to your dashboard
+        </Button>
+      </div>
     );
   }
   if (result.status === "pending") {

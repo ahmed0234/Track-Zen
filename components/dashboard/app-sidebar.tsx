@@ -3,6 +3,7 @@ import Image from "next/image";
 import Link from "next/link";
 
 import { SidebarNav } from "@/components/dashboard/sidebar-nav";
+import { SidebarPlan, SidebarPlanSkeleton } from "@/components/dashboard/sidebar-plan";
 import { WorkspaceSwitcher } from "@/components/dashboard/workspace/workspace-switcher";
 import {
   Sidebar,
@@ -71,14 +72,10 @@ export function AppSidebar() {
           <SidebarNavLoader />
         </Suspense>
       </SidebarContent>
-      <SidebarFooter className="group-data-[collapsible=icon]:hidden">
-        <div className="rounded-xl bg-linear-to-br from-primary/12 to-chart-3/10 p-4 ring-1 ring-primary/15">
-          <p className="font-heading text-sm font-semibold">Traffic & conversions</p>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            Visitors, sources and engagement, plus the form submissions
-            they turn into, for every website, shared with your team.
-          </p>
-        </div>
+      <SidebarFooter className="p-3 group-data-[collapsible=icon]:hidden">
+        <Suspense fallback={<SidebarPlanSkeleton />}>
+          <SidebarPlan />
+        </Suspense>
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>

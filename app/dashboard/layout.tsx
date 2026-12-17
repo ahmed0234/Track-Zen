@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { unstable_rethrow } from "next/navigation";
 
 import { AppSidebar } from "@/components/dashboard/app-sidebar";
 import { SiteSwitcher } from "@/components/dashboard/site-switcher";
@@ -49,7 +50,15 @@ async function SiteSwitcherLoader() {
   const [sites, workspaceName, paused] = await Promise.all([
     getWorkspaceSites(),
     getWorkspaceName(workspace),
-    getPausedSiteIds(),
+    // Only marks websites "paused" in the menu. The layout has no error
+    // boundary of its own, so a failure here is logged instead of taking down
+    // the dashboard shell; the page (inside app/dashboard/error.tsx) still
+    // reports it.
+    getPausedSiteIds().catch((error: unknown) => {
+      unstable_rethrow(error);
+      console.error("Couldn't read the plan for the site switcher", error);
+      return new Set<string>();
+    }),
   ]);
   return (
     <SiteSwitcher

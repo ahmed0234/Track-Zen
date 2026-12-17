@@ -1,7 +1,7 @@
 import "server-only";
 
-import { eq } from "drizzle-orm";
-import type Stripe from "stripe";
+import { and, eq } from "drizzle-orm";
+import Stripe from "stripe";
 
 import { sites, workspaceBilling } from "@/db/schema";
 import { cacheTags } from "@/lib/cache-tags";
@@ -50,6 +50,32 @@ export async function ensureStripeCustomer(workspace: ActiveWorkspace): Promise<
   const id = await customerIdOf(workspace.id);
   if (!id) throw new Error(`Couldn't save the Stripe customer of workspace ${workspace.id}`);
   return id;
+}
+
+// True when Stripe says a customer doesn't exist with the current key: it
+// was deleted in the Dashboard, or it was created in test mode and the app
+// now runs with live keys (test and live are separate sets of data).
+export function isMissingCustomer(error: unknown): boolean {
+  return (
+    error instanceof Stripe.errors.StripeInvalidRequestError &&
+    error.code === "resource_missing" &&
+    error.param === "customer"
+  );
+}
+
+// Drops a workspace's billing row whose Stripe customer no longer exists, so
+// its next checkout creates a new customer. Such a row grants nothing: a
+// customer Stripe doesn't have has no subscription to pay for a plan.
+export async function forgetStripeCustomer(workspaceId: string, customerId: string): Promise<void> {
+  console.warn(`Stripe customer ${customerId} of workspace ${workspaceId} no longer exists; forgetting it`);
+  await getDb()
+    .delete(workspaceBilling)
+    .where(
+      and(
+        eq(workspaceBilling.workspaceId, workspaceId),
+        eq(workspaceBilling.stripeCustomerId, customerId),
+      ),
+    );
 }
 
 async function customerIdOf(workspaceId: string): Promise<string | null> {
@@ -159,14 +185,19 @@ export async function cancelWorkspaceSubscriptions(workspaceId: string): Promise
   const customerId = await customerIdOf(workspaceId);
   if (!customerId) return;
   const stripe = getStripe();
-  for await (const subscription of stripe.subscriptions.list({
-    customer: customerId,
-    status: "all",
-    limit: 100,
-  })) {
-    if (isLiveSubscription(subscription.status) || subscription.status === "incomplete") {
-      await stripe.subscriptions.cancel(subscription.id);
+  try {
+    for await (const subscription of stripe.subscriptions.list({
+      customer: customerId,
+      status: "all",
+      limit: 100,
+    })) {
+      if (isLiveSubscription(subscription.status) || subscription.status === "incomplete") {
+        await stripe.subscriptions.cancel(subscription.id);
+      }
     }
+  } catch (error) {
+    // A customer Stripe doesn't have has nothing left to charge.
+    if (!isMissingCustomer(error)) throw error;
   }
 }
 

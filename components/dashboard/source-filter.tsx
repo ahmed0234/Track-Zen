@@ -62,7 +62,7 @@ export function SourceFilter({
         render={
           <Button
             variant="outline"
-            className="h-10 max-w-64 bg-card/80 px-3 data-[active=true]:border-primary/40 data-[active=true]:bg-secondary/60"
+            className="h-10 max-w-64 rounded-xl bg-background/70 px-3 data-[active=true]:border-primary/40 data-[active=true]:bg-secondary/60"
             data-active={value !== null}
             aria-busy={pending}
           />

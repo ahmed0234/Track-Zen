@@ -52,8 +52,21 @@ export function TrafficChart({
           <AreaChart data={series} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
             <defs>
               <linearGradient id="traffic-fill" x1="0" x2="0" y1="0" y2="1">
-                <stop offset="0%" stopColor={`var(--color-${metric})`} stopOpacity={0.28} />
+                <stop offset="0%" stopColor={`var(--color-${metric})`} stopOpacity={0.32} />
                 <stop offset="100%" stopColor={`var(--color-${metric})`} stopOpacity={0.02} />
+              </linearGradient>
+              {/* The signal: violet into crimson along the period. Sized to
+                  the chart, not the line, so a flat line still shows. */}
+              <linearGradient
+                id="traffic-stroke"
+                gradientUnits="userSpaceOnUse"
+                x1="0"
+                x2="100%"
+                y1="0"
+                y2="0"
+              >
+                <stop offset="0%" stopColor={`var(--color-${metric})`} />
+                <stop offset="100%" stopColor="var(--signal-to)" />
               </linearGradient>
             </defs>
             <CartesianGrid vertical={false} />
@@ -86,10 +99,10 @@ export function TrafficChart({
             <Area
               dataKey={metric}
               type="monotone"
-              stroke={`var(--color-${metric})`}
-              strokeWidth={2}
+              stroke="url(#traffic-stroke)"
+              strokeWidth={2.5}
               fill="url(#traffic-fill)"
-              activeDot={{ r: 5, strokeWidth: 2, stroke: "var(--card)" }}
+              activeDot={{ r: 5, strokeWidth: 3, stroke: "var(--card)", fill: "var(--signal-to)" }}
               isAnimationActive={false}
             />
           </AreaChart>

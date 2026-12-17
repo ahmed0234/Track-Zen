@@ -1,25 +1,37 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { AlertTriangle, CalendarClock, Check, PauseCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  CalendarClock,
+  CalendarRange,
+  Check,
+  Globe,
+  Minus,
+  PauseCircle,
+  ShieldCheck,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
 
 import {
   ChoosePlanButton,
   CheckoutReturn,
   ManageBillingButton,
 } from "@/components/dashboard/billing/billing-buttons";
+import { InfoTip } from "@/components/dashboard/info-tip";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { getWorkspacePlan } from "@/lib/dal/billing";
 import { getMembersData } from "@/lib/dal/members";
 import { getWorkspaceSites } from "@/lib/dal/sites";
@@ -33,6 +45,7 @@ import {
   type Plan,
   type PlanId,
 } from "@/lib/plans";
+import { cn } from "cn";
 
 export const metadata: Metadata = {
   title: "Plan & billing",
@@ -57,6 +70,13 @@ const formatDate = (date: Date) =>
   });
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+// What every plan includes, so the cards only need to show what differs.
+const INCLUDED = [
+  "Visitors, page views, sources and engagement",
+  "Form submissions (conversions) and button clicks",
+  "No cookies, no stored IP addresses",
+];
 
 async function Billing({ searchParams }: Pick<PageProps<"/dashboard/billing">, "searchParams">) {
   const workspace = await getActiveWorkspace();
@@ -141,40 +161,75 @@ async function Billing({ searchParams }: Pick<PageProps<"/dashboard/billing">, "
         </Alert>
       )}
 
-      <div className="grid items-start gap-6 lg:grid-cols-3">
-        <Card>
+      {/* Your plan and what it's used for. */}
+      <div className="grid gap-4 lg:grid-cols-5">
+        <Card className="lg:col-span-2">
           <CardHeader>
-            <CardDescription>Current plan</CardDescription>
-            <CardTitle className="flex items-center gap-2 font-heading text-2xl font-bold">
+            <CardDescription>Your plan</CardDescription>
+            <CardTitle className="flex flex-wrap items-center gap-2 font-heading text-3xl font-bold tracking-tight">
               {plan.name}
               {billing?.status === "past_due" && <Badge variant="destructive">Payment due</Badge>}
             </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-1">
+            <p className="font-heading text-xl font-semibold tabular-nums">
+              {formatPlanPrice(plan)}
+              <span className="font-sans text-sm font-normal text-muted-foreground"> per month</span>
+            </p>
             <p className="text-sm text-muted-foreground">
               {paying && billing?.currentPeriodEnd
                 ? billing.cancelAt
-                  ? `${formatPlanPrice(plan)}/month · ends ${formatDate(billing.cancelAt)}`
-                  : `${formatPlanPrice(plan)}/month · renews ${formatDate(billing.currentPeriodEnd)}`
-                : "No subscription. Free forever."}
+                  ? `Ends on ${formatDate(billing.cancelAt)}.`
+                  : `Renews automatically on ${formatDate(billing.currentPeriodEnd)}.`
+                : "No subscription, nothing to pay."}
             </p>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-5">
-            <Usage label="Websites" used={sites.length} limit={siteLimit} />
-            {people !== null && <Usage label="Team members" used={people} limit={plan.members} />}
-            <div className="flex items-center justify-between text-sm">
-              <span className="font-medium">Report history</span>
-              <span className="text-muted-foreground">{plan.historyDays} days</span>
-            </div>
-          </CardContent>
-          {!isOwner && (
-            <CardFooter>
-              <p className="text-sm text-muted-foreground">
+            {!isOwner && (
+              <p className="mt-3 text-sm text-muted-foreground">
                 Only the workspace&apos;s owner can change its plan.
               </p>
-            </CardFooter>
-          )}
+            )}
+          </CardContent>
         </Card>
 
-        <div className="grid gap-4 sm:grid-cols-2 lg:col-span-2">
+        <Card className="lg:col-span-3">
+          <CardHeader>
+            <CardTitle className="text-lg font-semibold">Usage</CardTitle>
+            <CardDescription>How much of your plan this workspace is using.</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-5 sm:grid-cols-3">
+            <Meter icon={Globe} label="Websites" used={sites.length} limit={siteLimit} />
+            {people !== null ? (
+              <Meter
+                icon={Users}
+                label="Team members"
+                used={people}
+                limit={plan.members}
+                hint="People in this workspace, including you and anyone with a pending invitation."
+              />
+            ) : (
+              <Fact icon={Users} label="Team members" value="Just you" />
+            )}
+            <Fact
+              icon={CalendarRange}
+              label="Report history"
+              value={`${plan.historyDays} days`}
+              hint="The longest date range you can view in reports. Older data is kept, not deleted."
+            />
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* The plans. */}
+      <section aria-labelledby="plans-heading" className="flex flex-col gap-4">
+        <div>
+          <h2 id="plans-heading" className="text-2xl font-bold tracking-tight">
+            {plan.id === "free" ? "Choose a plan" : "Change plan"}
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Billed monthly. Cancel or switch at any time.
+          </p>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {PLAN_IDS.map((id) => (
             <PlanCard
               key={id}
@@ -186,44 +241,108 @@ async function Billing({ searchParams }: Pick<PageProps<"/dashboard/billing">, "
             />
           ))}
         </div>
-      </div>
+        <p className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-muted-foreground">
+          <span className="font-medium text-foreground">Every plan includes:</span>
+          {INCLUDED.map((item) => (
+            <span key={item} className="inline-flex items-center gap-1.5">
+              <Check className="size-4 text-success" aria-hidden />
+              {item}
+            </span>
+          ))}
+        </p>
+      </section>
 
-      <p className="text-sm text-muted-foreground">
-        Payments are handled by Stripe; TrackZen never sees your card. Upgrades
-        apply at once (you pay the difference for the rest of the month);
-        downgrades and cancellations apply at the end of the billing period.
-        Websites over a lower plan&apos;s limit pause, and keep their data.
+      <ComparePlans current={plan.id} team={team} />
+
+      <p className="flex items-start gap-2.5 text-sm text-muted-foreground">
+        <ShieldCheck className="mt-0.5 size-4 shrink-0" aria-hidden />
+        <span>
+          Payments are handled by Stripe; TrackZen never sees your card.
+          Upgrades apply at once (you pay the difference for the rest of the
+          month); downgrades and cancellations apply at the end of the billing
+          period. Websites over a lower plan&apos;s limit pause and keep their
+          data.
+        </span>
       </p>
     </div>
   );
 }
 
-function Usage({ label, used, limit }: { label: string; used: number; limit: number }) {
-  const over = used > limit;
+function Meter({
+  icon: Icon,
+  label,
+  used,
+  limit,
+  hint,
+}: {
+  icon: LucideIcon;
+  label: string;
+  used: number;
+  limit: number;
+  hint?: string;
+}) {
+  const full = used >= limit;
+  const percent = limit === 0 ? 100 : Math.min(100, (used / limit) * 100);
   return (
-    <Progress value={limit === 0 ? (used > 0 ? 100 : 0) : Math.min(100, (used / limit) * 100)}>
-      <ProgressLabel>{label}</ProgressLabel>
-      <ProgressValue className={over ? "text-destructive" : undefined}>
-        {() => `${used} of ${limit}`}
-      </ProgressValue>
-    </Progress>
+    <div className="flex flex-col gap-2">
+      <p className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Icon className="size-4" aria-hidden />
+        {label}
+        {hint && <InfoTip label={label}>{hint}</InfoTip>}
+      </p>
+      <p className="font-heading text-2xl font-semibold tabular-nums">
+        {used}
+        <span className="font-sans text-sm font-normal text-muted-foreground"> of {limit}</span>
+      </p>
+      <div
+        className="h-2 overflow-hidden rounded-full bg-muted"
+        role="progressbar"
+        aria-label={`${label} used`}
+        aria-valuemin={0}
+        aria-valuemax={limit}
+        aria-valuenow={used}
+      >
+        <div
+          className={cn("h-full rounded-full", full ? "bg-signal" : "bg-primary")}
+          style={{ width: `${percent}%` }}
+        />
+      </div>
+      {used > limit && <p className="text-xs font-medium text-destructive">Over your plan&apos;s limit</p>}
+    </div>
   );
 }
 
-function planFeatures(plan: Plan, team: boolean): string[] {
+function Fact({
+  icon: Icon,
+  label,
+  value,
+  hint,
+}: {
+  icon: LucideIcon;
+  label: string;
+  value: string;
+  hint?: string;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Icon className="size-4" aria-hidden />
+        {label}
+        {hint && <InfoTip label={label}>{hint}</InfoTip>}
+      </p>
+      <p className="font-heading text-2xl font-semibold">{value}</p>
+    </div>
+  );
+}
+
+// A plan's limits, for the cards and the comparison table.
+function limitsOf(plan: Plan, team: boolean) {
   const sites = team ? websiteLimit(plan.id, "organization") : plan.websites;
-  return [
-    sites === 0
-      ? "No websites in team workspaces"
-      : plan.id === "free"
-        ? "1 website in your personal workspace"
-        : plural(sites, "website"),
-    plan.id === "free" ? "Just you" : `Team workspaces with up to ${plan.members} people`,
-    `${plan.historyDays}-day reports`,
-    "Visitors, sources, pages and engagement",
-    "Conversions: form submissions and CTA clicks",
-    "No cookies, no stored IP addresses",
-  ];
+  return {
+    websites: sites === 0 ? "None in team workspaces" : plural(sites, "website"),
+    people: plan.id === "free" ? "Just you" : `Up to ${plan.members} people`,
+    history: `${plan.historyDays}-day reports`,
+  };
 }
 
 function PlanCard({
@@ -241,12 +360,15 @@ function PlanCard({
 }) {
   const isCurrent = plan.id === current;
   const upgrade = plan.price > PLANS[current].price;
+  const popular = plan.id === "pro";
+  const limits = limitsOf(plan, team);
 
   let action = null;
   if (isCurrent) {
     action = (
-      <p className="flex h-10 w-full items-center justify-center rounded-lg bg-muted text-sm font-medium">
-        Current plan
+      <p className="flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-muted text-sm font-semibold text-muted-foreground">
+        <Check className="size-4" aria-hidden />
+        Your current plan
       </p>
     );
   } else if (!isOwner) {
@@ -258,50 +380,138 @@ function PlanCard({
     action = (
       <ChoosePlanButton
         plan={plan.id}
-        variant={upgrade ? "default" : "outline"}
+        variant={upgrade ? "signal" : "outline"}
         label={current === "free" ? `Choose ${plan.name}` : upgrade ? `Upgrade to ${plan.name}` : `Switch to ${plan.name}`}
       />
     );
   }
 
-  return (
-    <Card className={isCurrent ? "ring-2 ring-primary" : undefined}>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 font-heading text-lg font-semibold">
-          {plan.name}
-          {plan.id === "pro" && !isCurrent && <Badge variant="secondary">Popular</Badge>}
-        </CardTitle>
+  const card = (
+    <Card className={cn("h-full gap-5", isCurrent && "ring-0")}>
+      <CardHeader className="gap-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <CardTitle className="font-heading text-xl font-semibold">{plan.name}</CardTitle>
+          {isCurrent ? (
+            <Badge className="bg-signal text-white">Current</Badge>
+          ) : (
+            popular && <Badge variant="secondary">Most popular</Badge>
+          )}
+        </div>
         <CardDescription>{plan.tagline}</CardDescription>
-        <p className="pt-2">
-          <span className="font-heading text-3xl font-bold">{formatPlanPrice(plan)}</span>
+        <p className="pt-3">
+          <span className="font-heading text-4xl font-bold tracking-tight tabular-nums">
+            {formatPlanPrice(plan)}
+          </span>
           <span className="text-sm text-muted-foreground"> /month</span>
         </p>
       </CardHeader>
-      <CardContent className="flex-1">
-        <ul className="flex flex-col gap-2 text-sm">
-          {planFeatures(plan, team).map((feature) => (
-            <li key={feature} className="flex items-start gap-2">
-              <Check className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden />
-              {feature}
-            </li>
-          ))}
+      <CardContent className="flex flex-1 flex-col gap-5">
+        <ul className="flex flex-col gap-3 text-sm">
+          <Limit icon={Globe} text={limits.websites} />
+          <Limit icon={Users} text={limits.people} />
+          <Limit icon={CalendarRange} text={limits.history} />
         </ul>
+        {action && <div className="mt-auto">{action}</div>}
       </CardContent>
-      {action && <CardFooter>{action}</CardFooter>}
     </Card>
+  );
+
+  // The current plan is outlined with the signal.
+  return isCurrent ? (
+    <div className="rounded-[calc(var(--radius)*1.8+2px)] bg-signal p-[2px] shadow-float">{card}</div>
+  ) : (
+    card
+  );
+}
+
+function Limit({ icon: Icon, text }: { icon: LucideIcon; text: string }) {
+  return (
+    <li className="flex items-center gap-2.5">
+      <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+        <Icon className="size-3.5" aria-hidden />
+      </span>
+      {text}
+    </li>
+  );
+}
+
+function ComparePlans({ current, team }: { current: PlanId; team: boolean }) {
+  const rows: { label: string; value: (plan: Plan) => React.ReactNode }[] = [
+    { label: "Price per month", value: (plan) => formatPlanPrice(plan) },
+    { label: "Websites", value: (plan) => limitsOf(plan, team).websites },
+    { label: "Team members", value: (plan) => limitsOf(plan, team).people },
+    { label: "Report history", value: (plan) => `${plan.historyDays} days` },
+    { label: "Team workspaces", value: (plan) => <Yes when={plan.id !== "free"} /> },
+    ...INCLUDED.map((label) => ({ label, value: () => <Yes when /> })),
+  ];
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-lg font-semibold">Compare plans</CardTitle>
+        <CardDescription>Everything each plan includes, side by side.</CardDescription>
+      </CardHeader>
+      <CardContent className="overflow-x-auto">
+        <Table className="min-w-xl">
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-1/3">
+                <span className="sr-only">Feature</span>
+              </TableHead>
+              {PLAN_IDS.map((id) => (
+                <TableHead
+                  key={id}
+                  scope="col"
+                  className={cn("text-center font-heading", id === current && "text-primary")}
+                >
+                  {PLANS[id].name}
+                  {id === current && <span className="sr-only"> (current plan)</span>}
+                </TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((row) => (
+              <TableRow key={row.label}>
+                <TableHead scope="row" className="font-sans font-normal text-muted-foreground">
+                  {row.label}
+                </TableHead>
+                {PLAN_IDS.map((id) => (
+                  <TableCell
+                    key={id}
+                    className={cn("text-center tabular-nums", id === current && "bg-primary/5 font-medium")}
+                  >
+                    {row.value(PLANS[id])}
+                  </TableCell>
+                ))}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  );
+}
+
+function Yes({ when }: { when: boolean }) {
+  return when ? (
+    <Check className="mx-auto size-4 text-success" aria-label="Included" />
+  ) : (
+    <Minus className="mx-auto size-4 text-muted-foreground/60" aria-label="Not included" />
   );
 }
 
 function BillingSkeleton() {
   return (
     <div className="flex flex-col gap-6" aria-busy aria-label="Loading plan and billing">
-      <div className="flex flex-col gap-2">
-        <Skeleton className="h-10 w-56" />
-        <Skeleton className="h-5 w-80 max-w-full" />
+      <Skeleton className="h-36 rounded-3xl" />
+      <div className="grid gap-4 lg:grid-cols-5">
+        <Skeleton className="h-48 rounded-2xl lg:col-span-2" />
+        <Skeleton className="h-48 rounded-2xl lg:col-span-3" />
       </div>
-      <div className="grid gap-6 lg:grid-cols-3">
-        <Skeleton className="h-72 rounded-xl" />
-        <Skeleton className="h-[36rem] rounded-xl lg:col-span-2" />
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {[0, 1, 2, 3].map((key) => (
+          <Skeleton key={key} className="h-80 rounded-2xl" />
+        ))}
       </div>
     </div>
   );

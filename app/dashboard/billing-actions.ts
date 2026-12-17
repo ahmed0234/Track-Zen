@@ -6,6 +6,8 @@ import { redirect } from "next/navigation";
 import { returnUrl } from "@/lib/app-url";
 import {
   ensureStripeCustomer,
+  forgetStripeCustomer,
+  isMissingCustomer,
   syncStripeCustomer,
   workspaceTrackingTags,
   type SyncResult,
@@ -54,7 +56,17 @@ export async function choosePlan(planId: unknown): Promise<Failure> {
     // Bring the billing row up to date first, so a subscription whose
     // webhook hasn't arrived yet still counts and can't be bought twice.
     const { billing } = await getWorkspacePlan(workspace);
-    const current = billing ? await syncStripeCustomer(billing.stripeCustomerId) : null;
+    let current: SyncResult | null = null;
+    if (billing) {
+      try {
+        current = await syncStripeCustomer(billing.stripeCustomerId);
+      } catch (error) {
+        // The saved customer is gone (e.g. created in test mode before the
+        // switch to live keys): start over with a new one.
+        if (!isMissingCustomer(error)) throw error;
+        await forgetStripeCustomer(workspace.id, billing.stripeCustomerId);
+      }
+    }
     const priceId = await priceIdForPlan(planId);
 
     if (billing && current?.subscriptionId && isLiveSubscription(current.status)) {
@@ -156,6 +168,10 @@ export async function openBillingPortal(): Promise<Failure> {
     });
     url = session.url;
   } catch (error) {
+    if (isMissingCustomer(error)) {
+      await forgetStripeCustomer(workspace.id, billing.stripeCustomerId);
+      return fail("This workspace has no billing account yet. Choose a plan first.");
+    }
     console.error("openBillingPortal failed", error);
     return fail("Couldn't open the billing portal. Please try again.");
   }

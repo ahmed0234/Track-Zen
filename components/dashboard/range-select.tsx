@@ -43,7 +43,7 @@ export function RangeSelect({
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
-          <Button variant="outline" className="h-10 bg-card/80 px-3" aria-busy={pending} />
+          <Button variant="outline" className="h-10 rounded-xl bg-background/70 px-3 shadow-[inset_0_1px_0_oklch(1_0_0/0.06)]" aria-busy={pending} />
         }
       >
         {pending ? <Spinner data-icon="inline-start" /> : <CalendarDays data-icon="inline-start" />}
