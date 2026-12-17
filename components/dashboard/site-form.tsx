@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useEffect } from "react";
+import Link from "next/link";
 
 import type { SiteFormState, SiteFormValues } from "@/app/dashboard/actions";
 import { Button } from "@/components/ui/button";
@@ -117,7 +118,17 @@ export function SiteForm({
           )}
         </Field>
         {state.status === "error" && state.message && (
-          <FieldError>{state.message}</FieldError>
+          <FieldError>
+            {state.message}
+            {state.upgrade && (
+              <>
+                {" "}
+                <Link href="/dashboard/billing" className="font-medium underline underline-offset-4">
+                  See plans
+                </Link>
+              </>
+            )}
+          </FieldError>
         )}
         <Field orientation="horizontal">
           <Button type="submit" disabled={pending} className="h-9 px-4">

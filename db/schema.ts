@@ -125,6 +125,45 @@ export const workspaces = pgTable(
 
 export type Workspace = typeof workspaces.$inferSelect;
 
+// Paid plans, mapped from the Stripe price's lookup key (lib/plans.ts). Free
+// is the absence of a paid subscription, so it has no value here.
+export const paidPlan = pgEnum("paid_plan", ["starter", "pro", "business"]);
+
+// A workspace's Stripe billing, one row per workspace that has ever started a
+// checkout. The workspace is the billing account (its websites and members
+// belong to it). Written only by lib/billing/sync.ts: the customer when the
+// first checkout starts, everything else copied from Stripe, which stays the
+// source of truth. Plan limits live in code (lib/plans.ts), not here. Card
+// data is never stored.
+export const workspaceBilling = pgTable("workspace_billing", {
+  workspaceId: uuid("workspace_id")
+    .primaryKey()
+    .references(() => workspaces.id, { onDelete: "cascade" }),
+  // cus_…; webhooks find the workspace by it.
+  stripeCustomerId: text("stripe_customer_id").notNull().unique(),
+  // The subscription that decides the plan (sub_…); null before the first
+  // purchase. A canceled subscription stays here until a new one replaces it.
+  stripeSubscriptionId: text("stripe_subscription_id"),
+  stripePriceId: text("stripe_price_id"),
+  // Null when there is no subscription or its price has no known lookup key.
+  plan: paidPlan(),
+  // Stripe's subscription status (active, trialing, past_due, canceled…),
+  // kept as text so a status Stripe adds later can't break the sync.
+  status: text(),
+  // When the current paid period ends: the next renewal, or the end date
+  // after a cancellation.
+  currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
+  // Set when the subscription is scheduled to end (cancelled at period end).
+  cancelAt: timestamp("cancel_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow()
+    .$onUpdate(() => new Date()),
+});
+
+export type WorkspaceBilling = typeof workspaceBilling.$inferSelect;
+
 // A website registered in a workspace.
 export const sites = pgTable(
   "sites",

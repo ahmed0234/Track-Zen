@@ -4,20 +4,21 @@ import { and, count, eq } from "drizzle-orm";
 import { updateTag } from "next/cache";
 import { redirect } from "next/navigation";
 
-import { sites } from "@/db/schema";
+import { sites, workspaceBilling, workspaces } from "@/db/schema";
+import { workspaceTrackingTags } from "@/lib/billing/sync";
 import { cacheTags } from "@/lib/cache-tags";
 import { isUuid } from "@/lib/dal/sites";
 import { can, getActiveWorkspace, type ActiveWorkspace } from "@/lib/dal/workspaces";
 import { getDb } from "@/lib/db";
 import { normalizeDomain } from "@/lib/domain";
+import { effectivePlanId, PLANS, websiteLimit, type PlanId } from "@/lib/plans";
 import { generateTrackingId } from "@/lib/tracking-id";
 
 // Site mutations. Each action authenticates itself (Server Actions are public
 // HTTP endpoints), resolves the active workspace from the session, checks the
 // `sites:manage` permission (owners and admins), and scopes every write to
 // the workspace's sites with `workspace_id = …` in the same statement.
-
-const MAX_SITES_PER_WORKSPACE = 50;
+// Adding a website also checks the workspace plan's limit (lib/plans.ts).
 
 const NOT_ALLOWED = "Only the workspace's owner and admins can change websites.";
 
@@ -34,6 +35,8 @@ export type SiteFormState = {
   message?: string;
   errors?: Partial<Record<keyof SiteFormValues, string>>;
   values: SiteFormValues;
+  // The plan's website limit was reached: the form links to the plans.
+  upgrade?: boolean;
 };
 
 function readSiteForm(formData: FormData) {
@@ -89,35 +92,22 @@ export async function createSite(
   const timezoneInput = String(formData.get("timezone") ?? "");
   const timezone = isValidTimezone(timezoneInput) ? timezoneInput : "UTC";
 
-  const db = getDb();
-  const [{ total }] = await db
-    .select({ total: count() })
-    .from(sites)
-    .where(eq(sites.workspaceId, workspace.id));
-  if (total >= MAX_SITES_PER_WORKSPACE) {
-    return invalid(
-      values,
-      {},
-      `A workspace can have up to ${MAX_SITES_PER_WORKSPACE} websites.`,
-    );
-  }
-
   let siteId: string | undefined;
   // A tracking ID collision is astronomically unlikely, but retry if it happens.
   for (let attempt = 0; attempt < 3 && !siteId; attempt++) {
     try {
-      const [site] = await db
-        .insert(sites)
-        .values({
-          workspaceId: workspace.id,
-          createdBy: workspace.userId,
-          name: values.name,
-          domain,
-          timezone,
-          trackingId: generateTrackingId(),
-        })
-        .returning({ id: sites.id });
-      siteId = site.id;
+      const result = await insertWithinPlan(workspace, {
+        workspaceId: workspace.id,
+        createdBy: workspace.userId,
+        name: values.name,
+        domain,
+        timezone,
+        trackingId: generateTrackingId(),
+      });
+      if ("limit" in result) {
+        return { ...invalid(values, {}, planLimitMessage(workspace, result)), upgrade: true };
+      }
+      siteId = result.siteId;
     } catch (error) {
       const constraint = violatedConstraint(error);
       if (constraint === "sites_workspace_domain_key") {
@@ -135,6 +125,46 @@ export async function createSite(
 
   updateTag(cacheTags.workspaceSites(workspace.id));
   redirect(`/dashboard/${siteId}`);
+}
+
+type PlanLimit = { limit: number; plan: PlanId };
+
+// Inserts the site if the workspace's plan has room for it. The workspace row
+// is locked for the transaction, so two concurrent requests can't both take
+// the last free slot.
+async function insertWithinPlan(
+  workspace: ActiveWorkspace,
+  values: typeof sites.$inferInsert,
+): Promise<{ siteId: string } | PlanLimit> {
+  return getDb().transaction(async (tx) => {
+    await tx
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .where(eq(workspaces.id, workspace.id))
+      .for("update");
+    const [billing] = await tx
+      .select({ plan: workspaceBilling.plan, status: workspaceBilling.status })
+      .from(workspaceBilling)
+      .where(eq(workspaceBilling.workspaceId, workspace.id));
+    const plan = effectivePlanId(billing);
+    const limit = websiteLimit(plan, workspace.kind);
+    const [{ total }] = await tx
+      .select({ total: count() })
+      .from(sites)
+      .where(eq(sites.workspaceId, workspace.id));
+    if (total >= limit) return { limit, plan };
+
+    const [site] = await tx.insert(sites).values(values).returning({ id: sites.id });
+    return { siteId: site.id };
+  });
+}
+
+function planLimitMessage(workspace: ActiveWorkspace, { limit, plan }: PlanLimit): string {
+  if (limit === 0) return "Team workspaces need a paid plan to add websites. Choose a plan to continue.";
+  const websites = limit === 1 ? "1 website" : `${limit} websites`;
+  return plan === "business"
+    ? `This workspace has reached the Business plan's ${websites}. Delete a website to add another.`
+    : `The ${PLANS[plan].name} plan includes ${websites}${workspace.kind === "personal" && plan === "free" ? " in your personal workspace" : ""}. Upgrade to add more.`;
 }
 
 export async function updateSite(
@@ -231,5 +261,7 @@ export async function deleteSite(siteId: string): Promise<{ ok: false }> {
   updateTag(cacheTags.site(siteId));
   updateTag(cacheTags.tracking(deleted.trackingId));
   updateTag(cacheTags.stats(siteId));
+  // A website that was over the plan's limit may be within it now.
+  for (const tag of await workspaceTrackingTags(workspace.id)) updateTag(tag);
   redirect("/dashboard");
 }

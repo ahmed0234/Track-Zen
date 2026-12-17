@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
+import Link from "next/link";
 import { Users } from "lucide-react";
 
 import { PageHeader } from "@/components/dashboard/page-header";
@@ -37,6 +38,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { getWorkspacePlan } from "@/lib/dal/billing";
 import { getMembersData, type Member } from "@/lib/dal/members";
 import {
   can,
@@ -74,13 +76,18 @@ async function Members() {
   const workspace = await getActiveWorkspace();
   if (workspace.kind === "personal") return <PersonalWorkspace />;
 
-  const [name, data] = await Promise.all([
+  const [name, data, { plan }] = await Promise.all([
     getWorkspaceName(workspace),
     getMembersData(workspace),
+    getWorkspacePlan(workspace),
   ]);
   const canInvite = can(workspace, "members:invite");
   const isOwner = workspace.role === "owner";
   const pendingCount = data.invitations.filter((invitation) => !invitation.expired).length;
+  // The plan's limit, or Clerk's organization limit if that is lower; both
+  // count pending invitations.
+  const maxPeople = data.maxMembers > 0 ? Math.min(data.maxMembers, plan.members) : plan.members;
+  const atPlanLimit = data.members.length + pendingCount >= plan.members;
 
   return (
     <div className="flex flex-col gap-6">
@@ -102,7 +109,7 @@ async function Members() {
                 Members{" "}
                 <span className="font-normal text-muted-foreground">
                   {data.members.length}
-                  {data.maxMembers > 0 && ` of ${data.maxMembers}`}
+                  {` of ${maxPeople}`}
                 </span>
               </CardTitle>
               <CardDescription>
@@ -203,7 +210,17 @@ async function Members() {
                     : "As an admin you can invite members. Only the owner can invite admins."}
                 </CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="flex flex-col gap-4">
+                {atPlanLimit && (
+                  <p className="rounded-lg bg-muted/60 px-3 py-2 text-sm text-muted-foreground">
+                    {plan.id === "free"
+                      ? "Inviting people to a team workspace needs a paid plan."
+                      : `The ${plan.name} plan allows up to ${plan.members} people, counting pending invitations.`}{" "}
+                    <Link href="/dashboard/billing" className="font-medium text-foreground underline underline-offset-4">
+                      See plans
+                    </Link>
+                  </p>
+                )}
                 <InviteForm canInviteAdmins={can(workspace, "members:roles")} />
               </CardContent>
             </Card>

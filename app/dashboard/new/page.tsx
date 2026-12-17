@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Code2, Globe, LineChart, Lock } from "lucide-react";
+import { Code2, Globe, LineChart, Lock, Sparkles } from "lucide-react";
 
 import { createSite } from "@/app/dashboard/actions";
 import { PageHeader } from "@/components/dashboard/page-header";
@@ -21,6 +21,9 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
+import { getWorkspacePlan } from "@/lib/dal/billing";
+import { formatPlanPrice, PLANS } from "@/lib/plans";
+import { getWorkspaceSites } from "@/lib/dal/sites";
 import { can, getActiveWorkspace, getWorkspaceName } from "@/lib/dal/workspaces";
 
 export const metadata: Metadata = {
@@ -54,6 +57,48 @@ export default async function NewSitePage() {
           </EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
+          <Button variant="outline" nativeButton={false} render={<Link href="/dashboard" />}>
+            Back to dashboard
+          </Button>
+        </EmptyContent>
+      </Empty>
+    );
+  }
+
+  // The plan's limit is enforced by createSite; this only explains it.
+  const [{ plan, websiteLimit }, sites] = await Promise.all([
+    getWorkspacePlan(workspace),
+    getWorkspaceSites(),
+  ]);
+  if (sites.length >= websiteLimit) {
+    const isOwner = can(workspace, "billing:manage");
+    return (
+      <Empty className="my-auto rounded-3xl border bg-card/60 py-16 shadow-card backdrop-blur-sm">
+        <EmptyHeader>
+          <EmptyMedia className="mb-3 flex size-14 items-center justify-center rounded-2xl bg-linear-to-br from-primary to-chart-3 text-primary-foreground shadow-card">
+            <Sparkles className="size-7" />
+          </EmptyMedia>
+          <EmptyTitle className="font-heading text-2xl font-bold">
+            {websiteLimit === 0
+              ? "Team workspaces need a paid plan"
+              : plan.id === "business"
+                ? "You've reached the Business plan's website limit"
+                : `The ${plan.name} plan includes ${websiteLimit === 1 ? "1 website" : `${websiteLimit} websites`}`}
+          </EmptyTitle>
+          <EmptyDescription className="text-base">
+            {plan.id === "business"
+              ? "Delete a website you no longer track to add another."
+              : isOwner
+                ? `Upgrade to add more websites. Paid plans start at ${formatPlanPrice(PLANS.starter)} a month and include team workspaces and ${PLANS.starter.historyDays} days of reports.`
+                : "Ask the workspace's owner to upgrade its plan to add more websites."}
+          </EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent className="flex-row justify-center">
+          {plan.id !== "business" && (
+            <Button nativeButton={false} render={<Link href="/dashboard/billing" />}>
+              {isOwner ? "See plans" : "View plan"}
+            </Button>
+          )}
           <Button variant="outline" nativeButton={false} render={<Link href="/dashboard" />}>
             Back to dashboard
           </Button>

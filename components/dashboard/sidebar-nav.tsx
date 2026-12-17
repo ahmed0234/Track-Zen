@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  CreditCard,
   LayoutDashboard,
   MousePointerClick,
   Plus,
@@ -61,6 +62,8 @@ export function SidebarNav({
     ...(organization
       ? [{ href: "/dashboard/members", label: "Members", icon: Users }]
       : []),
+    // Everyone sees the plan and its limits; only the owner changes it.
+    { href: "/dashboard/billing", label: "Plan & billing", icon: CreditCard },
   ];
 
   return (

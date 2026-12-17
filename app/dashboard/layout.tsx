@@ -12,6 +12,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toaster } from "@/components/ui/toast";
 import { UserMenu } from "@/components/user-menu";
+import { getPausedSiteIds } from "@/lib/dal/billing";
 import { getWorkspaceSites } from "@/lib/dal/sites";
 import { can, getActiveWorkspace, getWorkspaceName } from "@/lib/dal/workspaces";
 
@@ -45,9 +46,10 @@ export default function DashboardLayout({ children }: LayoutProps<"/dashboard">)
 
 async function SiteSwitcherLoader() {
   const workspace = await getActiveWorkspace();
-  const [sites, workspaceName] = await Promise.all([
+  const [sites, workspaceName, paused] = await Promise.all([
     getWorkspaceSites(),
     getWorkspaceName(workspace),
+    getPausedSiteIds(),
   ]);
   return (
     <SiteSwitcher
@@ -58,7 +60,8 @@ async function SiteSwitcherLoader() {
         id,
         name,
         domain,
-        trackingEnabled: trackPageviews || trackConversions,
+        // Off by its switches, or over the plan's website limit.
+        trackingEnabled: (trackPageviews || trackConversions) && !paused.has(id),
       }))}
     />
   );

@@ -83,7 +83,9 @@ export async function GET(request: Request) {
   await connection();
 
   const id = new URL(request.url).searchParams.get("id");
-  const site = isTrackingId(id) ? await getSiteForCollect(id) : null;
+  const found = isTrackingId(id) ? await getSiteForCollect(id) : null;
+  // A website over its workspace plan's limit collects nothing.
+  const site = found && !found.overPlanLimit ? found : null;
   return Response.json(
     { p: site?.trackPageviews ?? false, c: site?.trackConversions ?? false },
     {
@@ -325,6 +327,7 @@ export async function POST(request: Request) {
 
   const site = await getSiteForCollect(payload.t);
   if (!site) return ignored("unknown-site");
+  if (site.overPlanLimit) return ignored("plan-limit");
   // Each kind of data has its own switch; one never affects the other.
   // Engagement belongs to page views.
   if (conversion ? !site.trackConversions : !site.trackPageviews) {

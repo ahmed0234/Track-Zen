@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Privacy-friendly website analytics (no cookies, no stored IPs). Users add websites to a **workspace** (their personal one, or a team workspace built on Clerk Organizations), install one script tag (`t.js`), and get per-website dashboards: Overview (visitors, sessions, duration, bounce, scroll depth, pages, sources, countries, devices, live activity), Sources (channels and platforms compared), Conversions (successful form submissions, with CTA clicks as separate engagement) and Settings (snippet, tracking switches, tracking-link generator). Team workspaces have members with roles and email invitations (Members page).
 
-`README.md` is the full reference: features, data model, request flow, tracking and attribution rules, decisions, and **"Status and next steps"** (what is deployed, what is untested, open tasks). Read it at the start of a session. **Next planned work: Stripe subscriptions** (plans, billing, access by subscription status), README open task 1; nothing for it exists yet.
+`README.md` is the full reference: features, data model, request flow, tracking and attribution rules, decisions, and **"Status and next steps"** (what is deployed, what is untested, open tasks). Read it at the start of a session. Workspaces are billed through **Stripe subscriptions** (Free, Starter, Pro, Business; README "Subscriptions (Stripe)"), implemented but not yet migrated or deployed (README open task 1).
 
 ## Commands
 
@@ -26,7 +26,7 @@ Project status, decisions and open tasks are in `README.md` ("Decisions" and "St
 
 **`.env.local` is the production database** (default Neon branch), and drizzle-kit reads it: `bun run db:migrate` migrates production. Test schema changes on a Neon branch whose URLs go in a temporary `.env.development.local` (it wins over `.env.local` for `next dev` and drizzle-kit), and delete that file afterwards. Production migrations need the user's explicit go-ahead.
 
-Environment variables (names only; values live in `.env.local` and Vercel, never in code or docs): `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `CLERK_WEBHOOK_SIGNING_SECRET` (not set locally), `RESEND_API_KEY`, `EMAIL_FROM`, `APP_URL` (set to the production URL in `.env.local`, so invitations sent from `bun dev` link to production). Production: https://track-zen-three.vercel.app on Vercel, still with Clerk development keys.
+Environment variables (names only; values live in `.env.local` and Vercel, never in code or docs): `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `CLERK_WEBHOOK_SIGNING_SECRET` (not set locally), `RESEND_API_KEY`, `EMAIL_FROM`, `STRIPE_API_KEY` (Stripe secret key), `STRIPE_WEBHOOK_SECRET`, `APP_URL` (set to the production URL in `.env.local`, so invitations sent from `bun dev` link to production). Production: https://track-zen-three.vercel.app on Vercel, still with Clerk development keys.
 
 ## Stack and architecture
 
@@ -57,6 +57,14 @@ Settings that change how code must be written:
   - Inside `'use cache'` use `getClerk()` (`lib/clerk.ts`, `createClerkClient`), never `clerkClient()`, which reads request headers and throws there.
   - Links in emails use `appUrl()` (`lib/app-url.ts`): `APP_URL`, else Vercel's production domain, else the deployment URL, else localhost in development. Never build them from the Host header.
   - Invitation emails go through Resend (`lib/email/send.ts`, plain `fetch`, `RESEND_API_KEY` and `EMAIL_FROM`), never Clerk's email: create Clerk invitations with `notify: false`. Switching workspace (`setActive`) is followed by a full page load (`use-switch-workspace.ts`), because the client router keeps the previous workspace's pages.
+- **Billing (Stripe, `stripe` SDK, hosted Checkout and portal; full description in README "Subscriptions (Stripe)").**
+  - Plans and every limit (websites, people, report history) live only in `lib/plans.ts`. Free is the absence of a paid subscription; in a team workspace it allows no websites and no invitations. A paid plan counts while Stripe's status is `active`, `trialing` or `past_due` (`effectivePlanId`).
+  - Stripe prices are found by lookup key (`starter_monthly`, `pro_monthly`, `business_monthly`; `priceIdForPlan` in `lib/stripe.ts`), never by hard-coded price IDs, and never created inline. The browser sends only a plan name.
+  - `workspace_billing` (one row per workspace) is written only by `lib/billing/sync.ts`: `syncStripeCustomer` locks the row, re-fetches the customer's subscriptions from Stripe and overwrites the row. The webhook (`/api/webhooks/stripe`, signature on the raw body, no `auth.protect()`), the checkout return and `choosePlan` all call it; never write plan data from an event payload.
+  - Billing actions (`app/dashboard/billing-actions.ts`) require `can(..., "billing:manage")` (owner) with `getFreshRole()`. Pages read the plan with `getWorkspacePlan()` (`lib/dal/billing.ts`, uncached).
+  - Limits are enforced on the server: `createSite` (transaction locking the workspace row), `inviteMember`/`resendInvitation`, `parseRange(value, plan.historyDays)` on report pages, and `getSiteForCollect`'s `overPlanLimit` (the newest websites beyond the limit stop collecting). After a billing sync or a website deletion, expire the workspace's `tracking:` tags (`workspaceTrackingTags`).
+  - Deleting a workspace cancels its Stripe subscriptions first (`cancelWorkspaceSubscriptions`, in `deleteWorkspace` and the Clerk webhook).
+  - Stripe return URLs use `returnUrl()` (localhost in development), not `appUrl()`.
 - **Tracking pipeline.**
   - `tracker/t.js` is the snippet's source. `bun run build` (via `build:tracker`) minifies it with Bun's bundler into `public/t.js`, which is generated: never edit it by hand, and run `bun run build:tracker` after changing the source. Its cache headers are set in `next.config.ts` (1 hour plus a day of stale-while-revalidate, so script changes reach sites within about a day). Keep it dependency-free, ES5-style and small (currently about 7.8 KB gzipped).
   - `t.js` counting rules, verified in real browsers on plain HTML, Next.js 16 and SvelteKit:

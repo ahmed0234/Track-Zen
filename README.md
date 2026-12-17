@@ -51,6 +51,8 @@ Environment variables live in `.env.local` (gitignored):
 | `CLERK_WEBHOOK_SIGNING_SECRET` | Verifies Clerk webhooks. **Not set yet** (see [Status](#status-and-next-steps)) |
 | `RESEND_API_KEY` | Resend API key, for invitation emails |
 | `EMAIL_FROM` | Sender, e.g. `Track Zen <Tracking@ikhtiyaar.com>` (a domain verified in Resend) |
+| `STRIPE_API_KEY` | Stripe secret key (`sk_test_…` until launch), server only. See [Subscriptions](#subscriptions-stripe) |
+| `STRIPE_WEBHOOK_SECRET` | Verifies Stripe webhooks (`whsec_…`, from the Dashboard endpoint or `stripe listen`) |
 | `APP_URL` | Optional. Public URL used in invitation links, e.g. `https://track-zen-three.vercel.app`. Without it: Vercel's production domain on production deployments, the deployment URL on previews, `http://localhost:3000` in development. `.env.local` sets the production URL, so invitations sent from `bun dev` link to production; override it to test invitation links locally |
 
 `neon deploy` (Neon CLI, project linked through the gitignored `.neon` file)
@@ -79,7 +81,8 @@ Production runs on Vercel at https://track-zen-three.vercel.app (no
 `vercel.json` needed). Set these in the Vercel project: `DATABASE_URL` (the
 **default** Neon branch, which has the migrations), `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`,
 `CLERK_SECRET_KEY`, `CLERK_WEBHOOK_SIGNING_SECRET`, `RESEND_API_KEY`,
-`EMAIL_FROM` and (recommended) `APP_URL=https://track-zen-three.vercel.app`. `DATABASE_URL_UNPOOLED`
+`EMAIL_FROM`, `STRIPE_API_KEY`, `STRIPE_WEBHOOK_SECRET` and (recommended)
+`APP_URL=https://track-zen-three.vercel.app`. `DATABASE_URL_UNPOOLED`
 is only used by migrations. The build (`bun run build`) regenerates
 `public/t.js` and then runs `next build`. Migrations don't run during the
 build: apply them with `bun run db:migrate` before deploying a schema change.
@@ -125,6 +128,13 @@ scripts/              one-off maintenance scripts (attribution backfill)
   `timezone`, and two switches: `track_pageviews` and `track_conversions`
   (both default on). A workspace can't add the same domain twice
   (`sites_workspace_domain_key`); different workspaces can.
+- **`workspace_billing`**: one row per workspace that has started a Stripe
+  checkout (`workspace_id` primary key, deleted with the workspace): its
+  Stripe customer (`stripe_customer_id`, unique) and a copy of its current
+  subscription (`stripe_subscription_id`, `stripe_price_id`, `plan`:
+  `paid_plan` enum, Stripe's `status`, `current_period_end`, `cancel_at`).
+  Written only by `lib/billing/sync.ts`; no row means Free. See
+  [Subscriptions](#subscriptions-stripe).
 - **`events`**: one row per page view, CTA click, form submission or
   engagement report (`type`: `pageview`, `cta_click`, `form_submit`,
   `engagement`), linked only to `site_id` (deleted with the site). Every event stores path, hostname, country, region, city,
@@ -431,8 +441,9 @@ blocked request means an ad blocker; a `204` response names the reason in its
   the first visit cached empty numbers.
 - **Reports use the website's time zone** (stored on creation from the
   browser). The "Your websites" sparklines use UTC days to share one axis.
-- **Limits:** 50 websites per workspace; 10 owned organization workspaces per
-  user; 50 pending invitations per workspace; members per organization follow
+- **Limits:** websites and people per workspace and report history follow the
+  workspace's plan (`lib/plans.ts`, see [Subscriptions](#subscriptions-stripe));
+  10 owned organization workspaces per user; 50 pending invitations per workspace; members per organization follow
   Clerk's limit (5 by default, up to 20 on the free plan); ingestion payloads
   up to 4 KB.
 - **Two tracking switches replace the old `tracking_enabled` flag.** The
@@ -509,6 +520,15 @@ blocked request means an ad blocker; a `204` response names the reason in its
 _Status as of 2026-12-17._ Everything below is built and was verified as
 described; nothing is committed since `269de14` (conversions), and the
 workspaces and engagement work is **not deployed** (see open task 2).
+
+- **Stripe subscriptions** (2026-12-17): Free, Starter, Pro and Business
+  plans per workspace, hosted Checkout, billing portal, signed webhook with
+  one idempotent sync, plan limits enforced in Server Actions and the collect
+  endpoint, Plan & billing page and upgrade prompts. See
+  [Subscriptions](#subscriptions-stripe). Verified: type-check, lint and the
+  production build, and the Stripe account's prices, lookup keys and webhook
+  endpoint through the API. **Not yet run end to end**: the migration isn't
+  applied anywhere, and the Customer Portal isn't configured (open task 1).
 
 - **Landing page redesign** (2026-12-17): dark, story-led landing page at `/`
   with an interactive dashboard preview (range tabs, chart tooltip with
@@ -601,16 +621,23 @@ workspaces and engagement work is **not deployed** (see open task 2).
 
 Open tasks, roughly in priority order:
 
-1. **Next session: Stripe subscriptions** (planned 2026-12-18; nothing is
-   installed or written yet). Subscription plans, Stripe Checkout and billing
-   management, Stripe webhooks, and access control based on subscription
-   status. Open questions to settle first: whether a subscription belongs to a
-   workspace (likely, since websites and members live there) or to a user;
-   what each plan limits (websites, members, data retention, features); what
-   happens to data when a subscription lapses; and how plan checks join the
-   existing `can()` permission rules (`lib/dal/workspaces.ts`) so the server
-   still enforces everything. Stripe was chosen over Clerk Billing; the app
-   stays on Clerk's free plan.
+1. **Finish and ship Stripe subscriptions** (code done, see
+   [Subscriptions](#subscriptions-stripe)):
+   - apply migration `20261217181356_workspace_billing` to production (it
+     only adds a table and an enum); deploying the code without it breaks
+     the dashboard and the collect endpoint;
+   - Stripe Dashboard: business name, Customer Portal, Smart Retries and
+     emails (checklist items 3 to 5);
+   - Vercel: add `STRIPE_API_KEY` and `STRIPE_WEBHOOK_SECRET`, then deploy;
+   - test a full purchase with `4242 4242 4242 4242`, a plan switch, a
+     cancellation and a failed payment (`4000 0000 0000 0341`), and check the
+     webhook deliveries in the Dashboard;
+   - optionally raise Clerk's organization member limit to 20 (Pro allows 10
+     people, Business 20; Clerk's default is 5);
+   - after the deploy, existing team workspaces are on Free: their websites
+     pause and they can't invite anyone until their owner picks a plan;
+     personal workspaces with more than one website keep the oldest one
+     tracking.
 2. **Deploy the uncommitted work** (workspaces and engagement). All its
    migrations are already on production, so until this deploy the live site
    can't add websites (the new `workspace_id` column is required); viewing and
@@ -658,3 +685,160 @@ Open tasks, roughly in priority order:
 
 The remaining lint errors (17) are in vendored or generated code
 (`.agents/skills`, `components/ui`, `hooks/use-mobile.ts`) and predate this work.
+
+### Subscriptions (Stripe)
+
+**Status: implemented 2026-12-17, not migrated or deployed yet** (see open
+task 1). Stripe was chosen over Clerk Billing; the app stays on Clerk's free
+plan. Stripe runs in test mode (a sandbox) until launch.
+
+**Plans** (`lib/plans.ts`, the only place limits are defined). Billing is per
+workspace: the workspace is the billing account, because its websites and
+members belong to it.
+
+| | Free | Starter | Pro | Business |
+| --- | --- | --- | --- | --- |
+| Price | $0 | $3.99/month | $5.99/month | $10/month |
+| Websites | 1, personal workspace only | 3 | 10 | 50 |
+| People per team workspace (owner and pending invitations included) | just you | 3 | 10 | 20 |
+| Report history (date ranges offered) | 30 days | 90 days | 90 days | 90 days |
+| Stripe lookup key | none | `starter_monthly` | `pro_monthly` | `business_monthly` |
+
+Every plan has all analytics features (traffic, sources, engagement,
+conversions). A team workspace on Free can't add websites or invite anyone:
+otherwise anyone could create workspaces for unlimited free websites. Clerk's
+own organization limit (5 by default; up to 20 on Clerk's free plan) still
+applies, so raise it in the Clerk Dashboard for Pro and Business to be usable
+in full.
+
+**How it works.**
+
+- **Stripe objects.** Three products, each with one monthly price, created in
+  the Stripe Dashboard. Code finds a price by its lookup key
+  (`priceIdForPlan` in `lib/stripe.ts`, cached for an hour) and maps a
+  subscription's price back to a plan by the same key, so the same code works
+  in test and live mode. To change a price, create a new price in the
+  Dashboard and move the lookup key to it.
+- **Data:** `workspace_billing`, one row per workspace that has started a
+  checkout (primary key `workspace_id`, cascade delete; `stripe_customer_id`
+  unique). It copies Stripe's state: subscription and price IDs, `plan`,
+  Stripe's `status`, `current_period_end`, `cancel_at`. Card data is never
+  stored.
+- **Effective plan** (`effectivePlanId`): the row's plan while the status is
+  `active`, `trialing` or `past_due` (the grace period is Stripe's retry
+  window); anything else is Free. `getWorkspacePlan()` (`lib/dal/billing.ts`)
+  reads it fresh on every request (one primary-key lookup), so no cache tags
+  are involved on the dashboard.
+- **Checkout** (`choosePlan` in `app/dashboard/billing-actions.ts`). The
+  browser sends only a plan name, checked against `PAID_PLAN_IDS`. The action
+  requires `billing:manage` (the owner, with the role fetched fresh from
+  Clerk), takes the workspace from the session, syncs from Stripe first, and
+  then:
+  - for a workspace with no live subscription, creates a Stripe customer if
+    needed (idempotency key per workspace; owner's email; `workspaceId` in its
+    metadata), expires the customer's other open checkouts so two tabs can't
+    pay twice, and redirects to hosted Checkout (`mode: subscription`,
+    `client_reference_id` = workspace ID);
+  - for a workspace that already pays, redirects to the billing portal's
+    "confirm plan switch" page (`subscription_update_confirm`), falling back
+    to the portal's home page.
+- **Return from Checkout** (`/dashboard/billing?checkout=success&session_id=…`).
+  The return proves nothing: `confirmCheckout` retrieves the session from
+  Stripe, checks its `client_reference_id` is the active workspace, and syncs
+  at once so the plan shows without waiting for the webhook. A cancelled
+  checkout returns to `?checkout=canceled`. Return URLs use `returnUrl()`
+  (`lib/app-url.ts`): localhost in development, `appUrl()` otherwise.
+- **Billing portal** (`openBillingPortal`): card updates, invoices, plan
+  switches and cancelling, all hosted by Stripe.
+- **Webhook `POST /api/webhooks/stripe`.** No `auth.protect()`: the signature
+  is its authentication. It verifies `Stripe-Signature` against the raw body
+  (`request.text()`) with `STRIPE_WEBHOOK_SECRET` (replays older than 5
+  minutes are rejected). Its 6 events, as subscribed in the Dashboard:
+  `checkout.session.completed`, `customer.subscription.created`,
+  `customer.subscription.updated`, `customer.subscription.deleted`,
+  `invoice.paid` and `invoice.payment_failed`.
+  - Each one runs the same `syncStripeCustomer` (`lib/billing/sync.ts`, the
+    only writer of `workspace_billing`). It locks the billing row, lists the
+    customer's subscriptions from Stripe, and overwrites the row with the
+    newest live one (else the newest ended one). Duplicate, retried and
+    out-of-order events end in the same state, and concurrent syncs can't
+    write an older state over a newer one.
+  - It returns 500 if the sync fails, so Stripe retries (for up to 3 days).
+  - An unknown customer is acknowledged and ignored.
+  - Event payloads are never trusted for the plan, so the endpoint's API
+    version (the account default, `2024-11-20.acacia`) doesn't matter. The
+    SDK (`stripe` 23) uses its pinned `2026-11-18.endive`.
+- **Enforcement** (server side; the UI only explains):
+  - `createSite` counts the workspace's websites inside a transaction that
+    locks the workspace row, so concurrent requests can't both take the last
+    slot;
+  - `inviteMember` (and resending an expired invitation) checks the plan's
+    people limit;
+  - the report pages ignore a `?range=` longer than the plan's history;
+  - websites over the limit after a downgrade or lapse (the newest ones; the
+    oldest up to the limit keep working) stop collecting. `getSiteForCollect`
+    computes this in SQL, the GET answer turns both switches off, and POST
+    answers `204` with `x-trackzen-ignored: plan-limit`. Their data is kept
+    and they resume after an upgrade or when other websites are deleted.
+    Billing syncs and website deletions expire the `tracking:` tags of the
+    workspace's websites, so this applies on the next page view.
+- **Lifecycle.** Renewals are automatic (`invoice.paid`). A cancellation keeps
+  the plan until the period ends (`cancel_at`), then
+  `customer.subscription.deleted` drops the workspace to Free. A failed payment
+  turns the status to `past_due` (a warning on the billing page) while Smart
+  Retries run.
+- **Deleting a workspace** cancels its Stripe subscriptions first:
+  `deleteWorkspace` (the action refuses to delete if cancelling fails) and the
+  Clerk webhook on `user.deleted` / `organization.deleted` (it answers 500 so
+  Clerk retries).
+- **UI.**
+  - **Plan & billing** page (`/dashboard/billing`, linked in the sidebar for
+    every role): current plan, renewal or end date, usage (websites, people,
+    history), payment-failed, ending and over-limit warnings, and the four
+    plan cards. Only the owner sees the buttons.
+  - Upgrade prompts appear on Add website (at the limit), in the site form's
+    error, on the Members page and in the date range picker (locked ranges).
+  - Plan-paused websites show "Paused: over plan limit" on their overview and
+    "paused" in the website switcher.
+
+**Environment variables.**
+
+- `STRIPE_API_KEY`: the secret key (`sk_test_…` / `sk_live_…`), server only.
+- `STRIPE_WEBHOOK_SECRET`: `whsec_…`, from the Dashboard endpoint. For local
+  testing, `stripe listen` prints its own.
+- `STRIPE_PUBLIC_KEY` (publishable key) is set but unused: hosted Checkout
+  needs none.
+
+Use test keys everywhere, Vercel production included, until launch.
+
+**Testing.**
+
+- Forward webhooks to localhost with the Stripe CLI:
+  `stripe listen --forward-to localhost:3000/api/webhooks/stripe`. Use the
+  secret it prints in place of the Dashboard one while testing locally.
+- Test cards: `4242 4242 4242 4242` always succeeds; `4000 0000 0000 0341`
+  saves but fails when charged (to test `past_due`). Test clocks simulate
+  renewals.
+- `.env.local` is the production database, so test billing on a Neon branch
+  (`.env.development.local`).
+
+**Stripe Dashboard checklist** (test mode first):
+
+1. Done: three products with monthly prices and lookup keys (verified through
+   the API on 2026-12-17: $3.99 / $5.99 / $10.00 USD, monthly).
+2. Done: webhook endpoint
+   `https://track-zen-three.vercel.app/api/webhooks/stripe` with the 6
+   events, enabled.
+3. **To do:** public business name, support email and statement descriptor
+   (Settings → Business). They were empty on 2026-12-17, and Checkout needs a
+   business name.
+4. **To do:** Customer Portal (Settings → Billing → Customer portal): card
+   updates, invoices, cancel at period end, plan switching between the three
+   products (upgrades prorated, downgrades at period end), Terms and Privacy
+   links. Until it is saved once, Stripe has no portal configuration and the
+   Manage billing and plan switch buttons fail.
+5. **To do:** Billing → Subscriptions and emails: Smart Retries on, **cancel
+   the subscription** after the last retry; receipts, failed-payment and
+   expiring-card emails on.
+6. Before launch: activate live mode, repeat 1 to 5 there, put the live keys
+   and the live webhook secret in Vercel, and decide on Stripe Tax (EU/UK VAT).

@@ -33,6 +33,12 @@ yarn-error.log*
 # env files (can opt-in for committing if needed)
 .env*
 
+# secrets and private notes: keys belong in .env.local and Vercel only
+*.key
+*.p12
+/secrets/
+/Stripe Consultation.txt
+
 # vercel
 .vercel
 

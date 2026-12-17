@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ExternalLink } from "lucide-react";
 
@@ -32,6 +33,7 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { filterKey, parseFilter } from "@/lib/analytics/filter";
 import { parseRange } from "@/lib/analytics/ranges";
+import { getPausedSiteIds, getWorkspacePlan } from "@/lib/dal/billing";
 import { getWorkspaceSite } from "@/lib/dal/sites";
 
 export const metadata: Metadata = {
@@ -61,7 +63,9 @@ async function SiteOverview({
   const site = await getWorkspaceSite(siteId);
   if (!site) notFound();
   const query = await searchParams;
-  const range = parseRange(query.range);
+  // Ranges beyond the plan's report history fall back to the default.
+  const [{ plan }, pausedSites] = await Promise.all([getWorkspacePlan(), getPausedSiteIds()]);
+  const range = parseRange(query.range, plan.historyDays);
   // Visits from one channel and/or source (null: all traffic).
   const filter = parseFilter(query);
   const props = { site, range, filter };
@@ -81,7 +85,11 @@ async function SiteOverview({
               {site.domain}
               <ExternalLink className="size-3.5" aria-label="(opens in a new tab)" />
             </a>
-            {site.trackPageviews || site.trackConversions ? (
+            {pausedSites.has(site.id) ? (
+              <Link href="/dashboard/billing">
+                <Badge variant="destructive">Paused: over plan limit</Badge>
+              </Link>
+            ) : site.trackPageviews || site.trackConversions ? (
               <Badge variant="secondary" className="gap-1.5 text-success">
                 <span className="size-1.5 rounded-full bg-success" aria-hidden />
                 Tracking active
@@ -96,7 +104,7 @@ async function SiteOverview({
             <Suspense key={filterKey(filter)} fallback={<TrafficFilterSkeleton />}>
               <TrafficFilterSelect site={site} range={range} filter={filter} />
             </Suspense>
-            <RangeSelect value={range} filter={filter} />
+            <RangeSelect value={range} filter={filter} maxDays={plan.historyDays} />
           </>
         }
       />

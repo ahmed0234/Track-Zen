@@ -17,8 +17,8 @@ import { getDb } from "@/lib/db";
 //
 // Roles. Clerk's free plan has two organization roles, org:admin and
 // org:member. TrackZen adds the owner (workspaces.owner_user_id):
-// - owner: everything, including deleting the workspace, transferring
-//   ownership and changing roles;
+// - owner: everything, including billing, deleting the workspace,
+//   transferring ownership and changing roles;
 // - admin: manage websites, invite people, remove members, rename;
 // - member: view websites and analytics.
 // In a personal workspace the user is the owner.
@@ -32,9 +32,12 @@ export type Permission =
   | "members:roles"
   | "workspace:rename"
   | "workspace:delete"
-  | "workspace:transfer";
+  | "workspace:transfer"
+  | "billing:manage";
 
 const GRANTS: Record<Permission, readonly WorkspaceRole[]> = {
+  // Choosing, changing and cancelling the plan, and the billing portal.
+  "billing:manage": ["owner"],
   "sites:manage": ["owner", "admin"],
   "members:invite": ["owner", "admin"],
   "members:remove": ["owner", "admin"],

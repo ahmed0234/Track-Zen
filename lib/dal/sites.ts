@@ -26,7 +26,8 @@ export function isUuid(value: string): boolean {
   return UUID.test(value);
 }
 
-// The active workspace's sites. Redirects signed-out users to sign-in.
+// The active workspace's sites, oldest first (the order plan limits count
+// in). Redirects signed-out users to sign-in.
 export async function getWorkspaceSites(): Promise<OwnedSite[]> {
   const workspace = await getActiveWorkspace();
   return (await sitesInWorkspace(workspace.id)) as OwnedSite[];
@@ -49,7 +50,7 @@ async function sitesInWorkspace(workspaceId: string): Promise<Site[]> {
     .select()
     .from(sites)
     .where(eq(sites.workspaceId, workspaceId))
-    .orderBy(asc(sites.createdAt));
+    .orderBy(asc(sites.createdAt), asc(sites.id));
 }
 
 async function siteInWorkspace(workspaceId: string, siteId: string): Promise<Site | null> {

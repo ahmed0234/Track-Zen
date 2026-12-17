@@ -14,6 +14,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { filterKey, parseFilter } from "@/lib/analytics/filter";
 import { parseRange } from "@/lib/analytics/ranges";
+import { getWorkspacePlan } from "@/lib/dal/billing";
 import { getWorkspaceSite } from "@/lib/dal/sites";
 
 export const metadata: Metadata = {
@@ -42,7 +43,9 @@ async function SiteSources({
   const site = await getWorkspaceSite(siteId);
   if (!site) notFound();
   const query = await searchParams;
-  const range = parseRange(query.range);
+  // Ranges beyond the plan's report history fall back to the default.
+  const { plan } = await getWorkspacePlan();
+  const range = parseRange(query.range, plan.historyDays);
   const filter = parseFilter(query);
 
   return (
@@ -61,7 +64,7 @@ async function SiteSources({
             <Suspense key={filterKey(filter)} fallback={<TrafficFilterSkeleton />}>
               <TrafficFilterSelect site={site} range={range} filter={filter} />
             </Suspense>
-            <RangeSelect value={range} filter={filter} />
+            <RangeSelect value={range} filter={filter} maxDays={plan.historyDays} />
           </>
         }
       />

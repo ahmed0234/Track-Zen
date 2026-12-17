@@ -21,3 +21,14 @@ export function appUrl(): string {
   }
   throw new Error("Set APP_URL to the app's public URL, e.g. https://example.com");
 }
+
+// Where Stripe Checkout and the billing portal send the user back to. Unlike
+// email links, the user is in this app right now, so in development that is
+// localhost even though APP_URL (set for invitation emails) is production.
+export function returnUrl(path: string): string {
+  const base =
+    process.env.NODE_ENV === "development"
+      ? `http://localhost:${process.env.PORT ?? 3000}`
+      : appUrl();
+  return `${base}${path}`;
+}

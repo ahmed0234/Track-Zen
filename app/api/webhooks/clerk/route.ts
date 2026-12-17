@@ -4,6 +4,7 @@ import { revalidateTag } from "next/cache";
 import type { NextRequest } from "next/server";
 
 import { sites, workspaces } from "@/db/schema";
+import { cancelWorkspaceSubscriptions } from "@/lib/billing/sync";
 import { cacheTags } from "@/lib/cache-tags";
 import { getDb } from "@/lib/db";
 
@@ -16,6 +17,7 @@ import { getDb } from "@/lib/db";
 // - organization.deleted: deletes the organization's workspace and websites.
 //   (TrackZen deletes them itself when the owner deletes a workspace; this
 //   covers deletions made elsewhere, such as the Clerk Dashboard.)
+// Both first cancel the workspace's Stripe subscription, if it has one.
 export async function POST(request: NextRequest) {
   let event;
   try {
@@ -53,6 +55,10 @@ async function deleteWorkspace(clerkId: string) {
     .from(workspaces)
     .where(eq(workspaces.clerkId, clerkId));
   if (!workspace) return;
+
+  // Stop Stripe charging for it first. If Stripe can't be reached this
+  // throws, the webhook answers 500, and Clerk retries the whole deletion.
+  await cancelWorkspaceSubscriptions(workspace.id);
 
   const deletedSites = await db
     .select({ id: sites.id, trackingId: sites.trackingId })

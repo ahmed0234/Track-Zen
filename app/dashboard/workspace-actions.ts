@@ -7,8 +7,10 @@ import { refresh, updateTag } from "next/cache";
 
 import { sites, workspaces } from "@/db/schema";
 import { appUrl } from "@/lib/app-url";
+import { cancelWorkspaceSubscriptions } from "@/lib/billing/sync";
 import { cacheTags } from "@/lib/cache-tags";
 import { getClerk } from "@/lib/clerk";
+import { getWorkspacePlan } from "@/lib/dal/billing";
 import {
   can,
   ensureWorkspace,
@@ -99,6 +101,20 @@ async function inviterName(): Promise<string> {
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+// The plan's member limit (lib/plans.ts), counting the owner and pending
+// invitations, if one more person would exceed it. Clerk's own organization
+// limit is checked separately.
+async function memberLimitError(
+  workspace: ActiveWorkspace,
+  taken: number,
+): Promise<string | null> {
+  const { plan } = await getWorkspacePlan(workspace);
+  if (taken < plan.members) return null;
+  return plan.id === "free"
+    ? "Inviting people to a team workspace needs a paid plan. Choose a plan on the Plan & billing page."
+    : `The ${plan.name} plan allows up to ${plan.members} people, counting pending invitations. Upgrade on the Plan & billing page, or remove a member first.`;
+}
+
 // ---------------------------------------------------------------------------
 // Workspaces
 
@@ -182,6 +198,14 @@ export async function deleteWorkspace(confirmName: string): Promise<ActionResult
   const name = await getWorkspaceName(workspace);
   if (typeof confirmName !== "string" || oneLine(confirmName) !== name) {
     return fail("Type the workspace's name to confirm.");
+  }
+
+  // Stop Stripe charging for it first; if that fails, nothing is deleted.
+  try {
+    await cancelWorkspaceSubscriptions(workspace.id);
+  } catch (error) {
+    console.error("Couldn't cancel the workspace's subscription", error);
+    return fail("Couldn't cancel this workspace's subscription. Please try again.");
   }
 
   try {
@@ -404,6 +428,11 @@ export async function inviteMember(
         `This workspace can have up to ${max} members, counting pending invitations. Remove a member or revoke an invitation first.`,
       );
     }
+    const planLimit = await memberLimitError(
+      context.workspace,
+      (organization.membersCount ?? 0) + live.length,
+    );
+    if (planLimit) return error(planLimit);
     // An expired invitation to the same address is replaced.
     if (existing) {
       await clerk.organizations.revokeOrganizationInvitation({
@@ -516,6 +545,28 @@ export async function resendInvitation(invitationId: string): Promise<ActionResu
   const now = Date.now();
   if (invitation.status === "pending" && now - invitation.createdAt < RESEND_COOLDOWN_MS) {
     return fail("This invitation was just sent. Wait a minute before resending it.");
+  }
+
+  // A pending invitation already holds a place; an expired one takes a new one.
+  if (invitation.status === "expired") {
+    try {
+      const [organization, pending] = await Promise.all([
+        clerk.organizations.getOrganization({ organizationId, includeMembersCount: true }),
+        clerk.organizations.getOrganizationInvitationList({
+          organizationId,
+          status: ["pending"],
+          limit: 100,
+        }),
+      ]);
+      const live = pending.data.filter((candidate) => candidate.expiresAt > now).length;
+      const planLimit = await memberLimitError(
+        context.workspace,
+        (organization.membersCount ?? 0) + live,
+      );
+      if (planLimit) return fail(planLimit);
+    } catch (error) {
+      return fail(clerkError(error, "Couldn't resend the invitation. Please try again."));
+    }
   }
 
   try {
